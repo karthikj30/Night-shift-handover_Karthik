@@ -10,12 +10,22 @@
 try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); document.documentElement.dataset.theme = t; } catch (e) {}
 </script>
 <meta name="color-scheme" content="dark light">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
   <div class="brand">
-    <div class="logo" aria-hidden="true">☾</div>
+    <div class="logo rf-beacon" aria-hidden="true">
+      <svg viewBox="0 0 36 36" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <path class="rf-wave w2" d="M6 15a14 14 0 0 1 24 0"/>
+        <path class="rf-wave w1" d="M10.5 18.5a9 9 0 0 1 15 0"/>
+        <circle cx="18" cy="21" r="2.2" fill="currentColor" stroke="none"/>
+        <path d="M18 23.2V31M13 31h10M15 27h6"/>
+      </svg>
+    </div>
     <div>
       <h1>Night Shift Handover</h1>
       <div class="sub" id="sub">loading…</div>
@@ -35,7 +45,8 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
     <label class="tz">
       <select id="tz" aria-label="Time zone"><option value="ist">IST</option><option value="utc">UTC</option></select>
     </label>
-    <button class="btn ghost" id="copilotBtn" title="Ask the evidence-grounded Groq NOC Copilot">🤖 Copilot</button>
+    <button class="btn ghost" id="pdfBtn" title="Download full PDF report with vector charts &amp; all findings">📄 PDF Report</button>
+    <button class="btn ghost" id="copilotBtn" title="Open Groq NOC AI Voice &amp; Chat Agent">🤖 Copilot</button>
     <button class="btn ghost" id="rulesBtn" title="Change the rules (change request) and re-run in the browser">⚙ Rules</button>
     <button class="btn ghost theme-btn" id="themeBtn" title="Switch light / dark theme (L)" aria-label="Switch theme">☀</button>
     <button class="btn ghost" id="helpBtn" title="Keyboard shortcuts" aria-label="Help">?</button>
@@ -89,6 +100,7 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
 
 <main>
   <section id="overview" aria-label="Answers">
+    <div class="rf-ribbon" id="rfRibbon" hidden></div>
     <div class="answers-head">
       <h2>Answers</h2>
       <div class="filters">
@@ -247,10 +259,19 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
     <button class="chip" data-q="Explain the sleeping cells and their sibling evidence.">Explain sleeping cells</button>
     <button class="chip" data-q="Which cells have the lowest telemetry trust scores and why?">Lowest trust cells?</button>
     <button class="chip" data-q="What did the data dictionary get wrong?">Dictionary error?</button>
+    <button class="chip" data-q="Generate a PDF report with charts and all findings.">📄 Generate PDF report</button>
     <button class="chip" data-q="What is the physical hardware root cause and subscriber revenue lost for INC-023?">Test abstention (root cause)</button>
   </div>
+  <div class="voice-bar">
+    <button type="button" class="btn voice-btn" id="voiceBtn" title="Speak a query to Groq Whisper + AI Agent">
+      <span class="mic-dot"></span><span id="voiceLabel">🎤 Speak query</span>
+      <span class="voice-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+    </button>
+    <label class="check"><input type="checkbox" id="autoSpeak"> 🔊 Auto-speak replies</label>
+    <button type="button" class="chip" id="stopSpeakBtn" hidden>⏹ Stop voice</button>
+  </div>
   <form id="copilotForm" class="copilot-form">
-    <input id="copilotInput" type="text" placeholder="Ask the agent or request triage / verification…" autocomplete="off">
+    <input id="copilotInput" type="text" placeholder="Ask by text or voice, or request PDF / triage…" autocomplete="off">
     <button class="btn primary" type="submit" id="copilotSend">Ask Agent</button>
   </form>
   <div id="copilotLog" class="copilot-log"></div>

@@ -149,8 +149,41 @@ function renderAnswers() {
   $('#engineNote').textContent = S.d.live ? 'provisional — feed still arriving'
     : (S.engine === 'server' ? (S.view === 'change' ? 'Python pipeline · after the change request' : 'from the Python pipeline')
       : (S.d.change_request ? 'in-browser engine · change request applied' : 'from the in-browser engine'));
+  renderRfRibbon();
   renderUspStrip();
   renderChange();
+}
+
+function renderRfRibbon() {
+  const box = $('#rfRibbon'), d = S.d;
+  if (!box || !d || !d.cells) return;
+  const bands = { 700: { name: '700 MHz · Coverage', cells: [], down: 0, slp: 0 }, 1800: { name: '1800 MHz · Mid-Band', cells: [], down: 0, slp: 0 }, 2300: { name: '2300 MHz · TDD Cap', cells: [], down: 0, slp: 0 } };
+  const incCells = new Set(d.incidents.filter((i) => !i.planned).flatMap((i) => i.cells));
+  const slpCells = new Set(d.sleeping.map((s) => s.cell_id));
+  d.cells.forEach((c) => {
+    const b = bands[c.band_mhz];
+    if (!b) return;
+    b.cells.push(c.cell_id);
+    if (incCells.has(c.cell_id)) b.down++;
+    if (slpCells.has(c.cell_id)) b.slp++;
+  });
+  const colMap = { 700: 'var(--charlie)', 1800: 'var(--accent)', 2300: 'var(--sleep)' };
+  const activeBands = Object.entries(bands).filter(([, b]) => b.cells.length > 0);
+  if (!activeBands.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const meanTrust = d.quality?.cell_profiles?.summary?.mean_score;
+  box.innerHTML = activeBands.map(([mhz, b]) => {
+    const okPct = Math.max(0, Math.round(100 * (b.cells.length - b.down - b.slp) / b.cells.length));
+    return `<div class="rf-band" style="--c:${colMap[mhz] || 'var(--accent)'}">
+      <div class="rf-band-top"><span>${esc(b.name)}</span><b>${b.cells.length} cells</b></div>
+      <div class="rf-band-mid"><span>${b.down} outage · ${b.slp} sleeping</span><span class="mono">${okPct}% healthy</span></div>
+      <div class="rf-bar"><i style="width:${okPct}%"></i></div>
+    </div>`;
+  }).join('') + `<div class="rf-band" style="--c:var(--good)">
+    <div class="rf-band-top"><span>RAN Telemetry Health</span><b>${d.summary.sites} towers</b></div>
+    <div class="rf-band-mid"><span>Mean PRB ${d.answers.A4_mean_prb_pct.toFixed(1)}%</span><span class="mono">${meanTrust != null ? meanTrust + '/100 trust' : 'live'}</span></div>
+    <div class="rf-bar"><i style="width:${Math.min(100, Math.round(meanTrust ?? 90))}%"></i></div>
+  </div>`;
 }
 
 function renderUspStrip() {
@@ -849,13 +882,18 @@ function renderAgentTurn(title, res) {
   const recs = res.recommended_actions || [];
   card.innerHTML = `<div class="copilot-q">${esc(title)}</div>
     <div class="copilot-a">${formatCopilotText(res.answer || '')}</div>
-    ${actions.length ? `<div class="agent-actions-box"><b>Executed actions (${actions.length}):</b> ${actions.map((a) => esc(a.tool === 'triage_incident' ? `${a.incident_id} → ${a.status}` : `${a.tool} (${a.scenarios_passed}/${a.scenarios_total} pass)`)).join(' · ')}</div>` : ''}
+    ${actions.length ? `<div class="agent-actions-box"><b>Executed actions (${actions.length}):</b> ${actions.map((a) => {
+      if (a.tool === 'triage_incident') return `${esc(a.incident_id)} → ${esc(a.status)}`;
+      if (a.tool === 'generate_pdf_report') return `<a href="${esc(a.download_url)}" download="${esc(a.filename)}">⤓ Download ${esc(a.filename)} (${Math.round(a.bytes / 1024)} KB)</a>`;
+      return `${esc(a.tool)} (${a.scenarios_passed}/${a.scenarios_total} pass)`;
+    }).join(' · ')}</div>` : ''}
     ${recs.length ? `<details class="sub-details" open><summary>Recommended next-shift actions (${recs.length})</summary><ul>${recs.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></details>` : ''}
     ${citeBtns ? `<div class="copilot-cites">${citeBtns}</div>` : ''}
     <div class="copilot-meta">
       <span class="badge">${esc(res.mode)}${res.model ? ' · ' + esc(res.model) : ''}${res.latency_ms ? ' · ' + res.latency_ms + ' ms' : ''}${steps.length ? ' · ' + steps.length + ' tool step(s)' : ''}</span>
       <span>confidence: ${esc(res.confidence || '—')}</span>
       ${res.abstained ? '<span class="abstain-badge">Abstained (insufficient telemetry)</span>' : ''}
+      <button type="button" class="chip speak-turn" title="Read this response aloud">🔊 Speak</button>
     </div>
     ${steps.length ? `<details class="agent-steps"><summary>Agent tool trace (${steps.length} steps)</summary><ol>${steps.map((st) => `<li>${esc(st.tool)}(${esc(JSON.stringify(st.args))}) → ${esc(st.summary)}</li>`).join('')}</ol></details>` : ''}
     ${(res.limitations || []).length ? `<details class="sub-details"><summary>Limitations (${res.limitations.length})</summary><ul>${res.limitations.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></details>` : ''}`;
@@ -866,6 +904,71 @@ function renderAgentTurn(title, res) {
     else if (/^MH\d{4}-\d+$/.test(c)) openCell(c);
     else if (/^MH\d{4}$/.test(c)) openTopology(c);
   }));
+  const spk = $('.speak-turn', card);
+  if (spk) spk.addEventListener('click', () => speakText(res.answer || ''));
+  if ($('#autoSpeak')?.checked && res.answer) speakText(res.answer);
+}
+
+/* ---------- Voice Assistant (Groq Whisper STT + Web Speech TTS) ---------- */
+function speakText(raw) {
+  if (!('speechSynthesis' in window)) { toast('Voice output unavailable', 'Your browser does not support Web Speech synthesis.', css('--warning')); return; }
+  window.speechSynthesis.cancel();
+  const clean = String(raw || '').replace(/[`*_#>\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return;
+  const utt = new SpeechSynthesisUtterance(clean.slice(0, 1200));
+  utt.rate = 1.04;
+  const stopBtn = $('#stopSpeakBtn');
+  utt.onstart = () => { if (stopBtn) stopBtn.hidden = false; };
+  utt.onend = utt.onerror = () => { if (stopBtn) stopBtn.hidden = true; };
+  window.speechSynthesis.speak(utt);
+}
+function stopSpeaking() {
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  const stopBtn = $('#stopSpeakBtn'); if (stopBtn) stopBtn.hidden = true;
+}
+function startBrowserSpeechFallback() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { toast('Microphone unavailable', 'Allow microphone access or use Chrome/Edge for voice input.', css('--warning')); return; }
+  const btn = $('#voiceBtn'), lbl = $('#voiceLabel');
+  const rec = new SR(); rec.lang = 'en-US'; rec.interimResults = false;
+  btn.classList.add('listening'); lbl.textContent = 'Listening…';
+  rec.onresult = (ev) => { const txt = ev.results?.[0]?.[0]?.transcript || ''; if (txt) { $('#copilotInput').value = txt; askCopilot(txt); } };
+  rec.onerror = (ev) => toast('Voice input error', ev.error || 'failed', css('--warning'));
+  rec.onend = () => { btn.classList.remove('listening'); lbl.textContent = '🎤 Speak query'; };
+  rec.start();
+}
+async function toggleVoiceRecording() {
+  const btn = $('#voiceBtn'), lbl = $('#voiceLabel');
+  if (S.voiceRec && S.voiceRec.state === 'recording') { S.voiceRec.stop(); return; }
+  if (S.staticDeploy || S.engine === 'browser' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    return startBrowserSpeechFallback();
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks = [];
+    const mr = new MediaRecorder(stream);
+    S.voiceRec = mr;
+    mr.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+    mr.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      btn.classList.remove('listening'); lbl.textContent = 'Transcribing…'; btn.disabled = true;
+      try {
+        const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' });
+        const r = await fetch('/api/agent/transcribe', { method: 'POST', headers: { 'Content-Type': blob.type || 'audio/webm' }, body: blob });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || r.statusText);
+        if (d.text) { $('#copilotInput').value = d.text; toast('Voice transcribed (Groq Whisper)', d.text, css('--charlie')); await askCopilot(d.text); }
+        else toast('No speech detected', 'Try speaking closer to the microphone.', css('--warning'));
+      } catch (err) {
+        toast('Whisper fallback', err.message, css('--warning'));
+      }
+      btn.disabled = false; lbl.textContent = '🎤 Speak query';
+    };
+    btn.classList.add('listening'); lbl.textContent = 'Listening… click to stop';
+    mr.start();
+  } catch {
+    startBrowserSpeechFallback();
+  }
 }
 async function askCopilot(question) {
   const q = question.trim(); if (!q || !S.d) return;
@@ -1123,6 +1226,13 @@ function wire() {
   $('#liveStart').addEventListener('click', () => startLive());
   $('#livePause').addEventListener('click', () => { if (!S.run) return; S.run.pause(!S.run.paused); $('#livePause').textContent = S.run.paused ? '▶ Resume' : '❚❚ Pause'; setState(S.run.paused ? 'paused' : 'live'); });
   $('#liveStop').addEventListener('click', () => { if (S.run) { S.run.stop(); setState('idle', 'Stopped'); } });
+  $('#pdfBtn').addEventListener('click', () => {
+    const url = S.view === 'change' && S.change ? '/api/change/report/pdf' : '/api/report/pdf';
+    const a = document.createElement('a'); a.href = url; a.download = `NOC-8239-report${S.view === 'change' ? '-change' : ''}.pdf`; a.click();
+    toast('Generating PDF report', 'Includes 48h traffic, PRB, severity, sleeping-cell & trust charts.', css('--accent'));
+  });
+  $('#voiceBtn').addEventListener('click', toggleVoiceRecording);
+  $('#stopSpeakBtn').addEventListener('click', stopSpeaking);
   $('#copilotBtn').addEventListener('click', () => openPanel('copilot'));
   $('#copilotForm').addEventListener('submit', (e) => { e.preventDefault(); const inp = $('#copilotInput'); const q = inp.value; inp.value = ''; askCopilot(q); });
   $$('#copilotPrompts button[data-q]').forEach((bt) => bt.addEventListener('click', () => askCopilot(bt.dataset.q)));

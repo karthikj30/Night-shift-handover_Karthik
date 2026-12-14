@@ -21,6 +21,7 @@ from pipeline import copilot as pipeline_copilot  # noqa: E402
 from pipeline.detect import HANDOVER_REF, build_site_topology  # noqa: E402
 from pipeline.handover import handover_markdown  # noqa: E402
 from pipeline import replay as pipeline_replay  # noqa: E402
+from pipeline import report_pdf as pipeline_pdf  # noqa: E402
 from pipeline import run as pipeline_run  # noqa: E402
 
 ROOT_DOTENV = os.path.join(ROOT, ".env")
@@ -164,6 +165,7 @@ def api_get(d, series, p, q=None):
         return 200, {
             "configured": bool(os.environ.get("GROQ_API_KEY")),
             "model": os.environ.get("GROQ_MODEL", pipeline_copilot.DEFAULT_MODEL),
+            "whisper_model": os.environ.get("GROQ_WHISPER_MODEL", pipeline_copilot.DEFAULT_WHISPER_MODEL),
             "tools": [t["function"]["name"] for t in pipeline_copilot._tool_schemas(allow_actions=True)],
         }
     if p == "/api/triage":
@@ -304,6 +306,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(store, 200)
             except (ValueError, UnicodeDecodeError) as exc:
                 return self.send_json({"error": str(exc)}, 400)
+        if u.path == "/api/agent/transcribe":
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 10 * 1024 * 1024:
+                return self.send_json({"error": "audio payload must be 1 byte .. 10 MB"}, 400)
+            audio_bytes = self.rfile.read(length)
+            ctype = (self.headers.get("Content-Type") or "audio/webm").split(";")[0].strip().lower()
+            ext_map = {"audio/wav": "wav", "audio/x-wav": "wav", "audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/mpeg": "mp3"}
+            ext = ext_map.get(ctype, "webm")
+            code, obj = pipeline_copilot.transcribe_audio(audio_bytes, filename=f"voice.{ext}", content_type=ctype)
+            return self.send_json(obj, code)
         self.send_json({"error": "not found"}, 404)
 
     def do_GET(self):
@@ -315,6 +327,21 @@ class Handler(BaseHTTPRequestHandler):
         d = State.doc
         if d is None:
             return self.send_json({"error": "no results yet", "running": State.running}, 503)
+        if p in ("/api/report/pdf", "/api/change/report/pdf"):
+            is_chg = p.startswith("/api/change/")
+            if is_chg and State.change is None:
+                return self.send_json({"error": "change-request run not available"}, 404)
+            chg_doc = State.change[0] if State.change else None
+            pdf_bytes = pipeline_pdf.generate_pdf_bytes(d, chg_doc, view="change" if is_chg else "base")
+            fname = f"{HANDOVER_REF}-report{'-change' if is_chg else ''}.pdf"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(pdf_bytes)))
+            self.end_headers()
+            self.wfile.write(pdf_bytes)
+            return
         code, obj = api_route((d, State.series), State.change, p, q)
         if p == "/api/health" or p == "/api/progress":
             obj["running"] = State.running

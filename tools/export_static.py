@@ -15,6 +15,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from pipeline import report_pdf as pipeline_pdf  # noqa: E402
 from pipeline import run as pipeline_run  # noqa: E402
 from server import CHANGE, OUT, State, api_route, with_ref  # noqa: E402
 
@@ -61,6 +62,10 @@ def main():
         for sid in sorted({c["site_id"] for c in doc["cells"]}):
             write(f"{prefix}/topology/{sid}", api_route(base, change, f"{prefix}/topology/{sid}")[1])
     write("/api/change", api_route(base, change, "/api/change")[1])
+    for view, out_rel in (("base", "api/report.pdf"), ("change", "api/change/report.pdf")):
+        pdf_bytes = pipeline_pdf.generate_pdf_bytes(base[0], change[0], view=view)
+        with open(os.path.join(a.out, out_rel), "wb") as pf:
+            pf.write(pdf_bytes)
     print(f"static site -> {a.out} ({len(base[0]['timeline']['cells'])} cell documents per run)")
 
 

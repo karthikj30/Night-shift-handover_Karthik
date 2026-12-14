@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 import server
-from pipeline import copilot, replay
+from pipeline import copilot, replay, report_pdf
 from tests.test_rules import Feed, run_feed
 
 
@@ -216,8 +216,58 @@ class UspFeatures(unittest.TestCase):
             self.assertEqual(code2, 200)
             self.assertTrue(any(a["tool"] == "run_fault_injection_replay" and a["all_passed"] for a in res2["executed_actions"]))
             self.assertEqual(len(copilot.load_automation_runs(log_path)), 2)
+
+            # Agent PDF generation tool (via query)
+            code3, res3 = copilot.ask_copilot(
+                "Please generate a PDF report with charts and all findings.",
+                base_doc, change_doc, api_key="", triage_path=triage_path,
+            )
+            self.assertEqual(code3, 200)
+            pdf_acts = [a for a in res3["executed_actions"] if a["tool"] == "generate_pdf_report"]
+            self.assertEqual(len(pdf_acts), 1)
+            self.assertTrue(os.path.isfile(os.path.join(tmp, pdf_acts[0]["filename"])))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_vector_pdf_report_and_whisper_transcription(self):
+        out_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out")
+        base_doc, _ = server.State.read(out_dir)
+        change_doc, _ = server.State.read(os.path.join(out_dir, "change"))
+
+        pdf_bytes = report_pdf.generate_pdf_bytes(base_doc, change_doc, view="base")
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1.4"))
+        self.assertTrue(pdf_bytes.strip().endswith(b"%%EOF"))
+        self.assertIn(b"NOC-8239", pdf_bytes)
+        self.assertIn(b"272,903", pdf_bytes)
+        self.assertIn(b"MH1453-3", pdf_bytes)
+        self.assertIn(b"/Type /Page", pdf_bytes)
+
+        # Mocked Groq Whisper transcription (verifies multipart build & zero key leak)
+        class _FakeAudioResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps({"text": "What broke last night?"}).encode("utf-8")
+
+        class _FakeAudioOpener:
+            def __init__(self):
+                self.seen_body = b""
+
+            def open(self, req, timeout=25):
+                self.seen_body = req.data
+                return _FakeAudioResp()
+
+        op = _FakeAudioOpener()
+        code, res = copilot.transcribe_audio(b"RIFF\x00\x00\x00\x00WAVEfmt ", filename="test.wav", content_type="audio/wav", api_key="gsk_fake_key", opener=op)
+        self.assertEqual(code, 200)
+        self.assertEqual(res["mode"], "groq_whisper")
+        self.assertEqual(res["text"], "What broke last night?")
+        self.assertIn(b"whisper-large-v3-turbo", op.seen_body)
+        self.assertNotIn(b"gsk_fake_key", op.seen_body)
 
 
 if __name__ == "__main__":

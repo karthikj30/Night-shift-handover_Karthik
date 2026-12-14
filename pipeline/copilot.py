@@ -15,15 +15,19 @@ import re
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 
 from . import replay as pipeline_replay
+from . import report_pdf as pipeline_pdf
 from .common import ROOT
 from .detect import HANDOVER_REF, build_site_topology
 from .handover import handover_markdown
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_AUDIO_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 DEFAULT_MODEL = "openai/gpt-oss-120b"
+DEFAULT_WHISPER_MODEL = "whisper-large-v3-turbo"
 MAX_AGENT_STEPS = 5
 
 TRIAGE_PATH = os.path.join(ROOT, "out", "triage_state.json")
@@ -37,7 +41,7 @@ Strict operating rules:
 2. Cite exact record IDs or keys (e.g. INC-023, MH5256, MH1453-3, CHG-81330, A1_clean_readings, A6, A7) in your answer and citations array.
 3. Explicitly abstain (set "abstained": true) if the user asks for data absent from the 48h telemetry CSVs (physical hardware/power/backhaul alarms, subscriber counts, revenue loss, radio neighbour handover adjacency, multi-week baselines) and state what is missing.
 4. Distinguish observed facts from single-prior-day baseline shortfall proxies.
-5. Only call `triage_incident` or `run_fault_injection_replay` when the user asks to triage/escalate/verify OR when running an automation playbook.
+5. Only call `triage_incident`, `run_fault_injection_replay`, or `generate_pdf_report` when the user asks to triage/escalate/verify/generate a PDF report OR when running an automation playbook.
 6. After tool inspection, reply in plain assistant text (NOT a tool call named `json`) with ONLY a concise valid JSON object having these keys:
 {
   "answer": "Concise operator-ready response in markdown (<= 220 words) grounded in tool results.",
@@ -316,6 +320,17 @@ def _tool_schemas(allow_actions=True):
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "generate_pdf_report",
+                    "description": "Generate a multi-page vector PDF handover report with traffic/PRB/severity/sleeping/trust charts and all findings, returning its download URL.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"view": {"type": "string", "enum": ["base", "change"]}},
+                    },
+                },
+            },
         ])
     return schemas
 
@@ -492,6 +507,21 @@ class _ToolRunner:
                 "scenarios": [{"id": s["scenario_id"], "passed": s["passed"], "recon_err_gb": s.get("traffic_reconciliation_error_gb", 0.0)} for s in rep["scenarios"]],
             }
 
+        if name == "generate_pdf_report":
+            if not self.allow_actions:
+                return {"error": "actions disabled for this query"}
+            v = args.get("view") or self.default_view
+            pdf_bytes = pipeline_pdf.generate_pdf_bytes(self.base, self.change, view=v)
+            fname = f"{HANDOVER_REF}-report{'-change' if v == 'change' else ''}.pdf"
+            out_path = os.path.join(os.path.dirname(self.triage_path), fname)
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            with open(out_path, "wb") as f:
+                f.write(pdf_bytes)
+            dl_url = "/api/change/report/pdf" if v == "change" else "/api/report/pdf"
+            act = {"tool": "generate_pdf_report", "view": v, "filename": fname, "bytes": len(pdf_bytes), "download_url": dl_url}
+            self.executed_actions.append(act)
+            return {"ok": True, **act}
+
         return {"error": f"unknown tool {name}"}
 
 
@@ -517,6 +547,8 @@ def _summarize_tool_result(name, res):
         return f"triaged {res['incident_id']} -> {res['status']}"
     if name == "run_fault_injection_replay":
         return f"replay {res['scenarios_passed']}/{res['scenarios_total']} passed"
+    if name == "generate_pdf_report":
+        return f"generated {res['filename']} ({res['bytes']} bytes)"
     if name == "generate_shift_handover":
         return f"generated handover ({len(res['text'])} chars)"
     return "ok"
@@ -667,6 +699,12 @@ def _deterministic_agent_run(question, runner, view="base", playbook_id=None):
                 f"`A7`={a.get('A7_unplanned_incidents_after_change', a['A3_unplanned_incidents'])} unplanned incidents."
             )
             cites.extend(["A6_total_traffic_after_change_gb", "A7_unplanned_incidents_after_change"])
+
+        if "pdf" in ql and any(k in ql for k in ("report", "generate", "create", "export", "download", "make")) and runner.allow_actions:
+            pdf_res = exec_step(len(steps) + 1, "generate_pdf_report", {"view": view})
+            parts.append(f"Generated multi-page vector PDF report **{pdf_res['filename']}** ({pdf_res['bytes']:,} bytes) containing 48h traffic, PRB, priority, sleeping-cell evidence, and telemetry trust charts plus all findings.")
+            cites.extend(["A1_clean_readings", "A2_total_traffic_gb", "A3_unplanned_incidents", "A4_mean_prb_pct", "A5_sleeping_cells"])
+            recs.append(f"Download PDF report from {pdf_res['download_url']}.")
 
         if not parts:
             parts.append(
@@ -851,6 +889,51 @@ def run_automation(playbook_id, base_doc, change_doc=None, view="base", api_key=
     }
     _append_automation_run(entry, path=automation_log_path)
     return code, entry
+
+
+def transcribe_audio(audio_bytes, filename="voice.webm", content_type="audio/webm",
+                     api_key=None, model=None, opener=None):
+    """Transcribe operator voice query via Groq Whisper API (stdlib multipart/form-data)."""
+    if not audio_bytes:
+        return 400, {"error": "empty audio payload"}
+    key = (api_key or os.environ.get("GROQ_API_KEY") or "").strip()
+    mdl = (model or os.environ.get("GROQ_WHISPER_MODEL") or DEFAULT_WHISPER_MODEL).strip()
+    if not key:
+        return 503, {"error": "GROQ_API_KEY not configured on server; use browser speech recognition fallback"}
+
+    boundary = "----NOC8239Boundary" + uuid.uuid4().hex
+    parts = [
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{mdl}\r\n".encode("utf-8"),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n".encode("utf-8"),
+        (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+         f"Content-Type: {content_type}\r\n\r\n").encode("utf-8") + audio_bytes + b"\r\n",
+        f"--{boundary}--\r\n".encode("utf-8"),
+    ]
+    body = b"".join(parts)
+    req = urllib.request.Request(
+        GROQ_AUDIO_URL,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Authorization": f"Bearer {key}",
+            "User-Agent": "NOC-8239-Voice/1.0",
+        },
+    )
+    t0 = time.perf_counter()
+    try:
+        open_fn = opener.open if opener is not None else urllib.request.urlopen
+        with open_fn(req, timeout=25) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        return 200, {
+            "mode": "groq_whisper",
+            "model": mdl,
+            "latency_ms": round((time.perf_counter() - t0) * 1000),
+            "text": str(raw.get("text", "")).strip(),
+        }
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError) as exc:
+        err_msg = f"HTTP {exc.code}" if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+        return 502, {"error": f"Groq Whisper transcription failed ({err_msg})"}
 
 
 def main(argv=None):
