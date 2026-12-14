@@ -6,6 +6,10 @@
 <title>Night Shift Handover · NOC console</title>
 <meta name="description" content="Streaming pipeline + console: incidents, traffic and sleeping cells for a 480-cell mobile network.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23222'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='%239887ef'>☾</text></svg>">
+<script>/* set the theme before first paint: saved choice, else the OS setting */
+try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+<meta name="color-scheme" content="dark light">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -32,6 +36,7 @@
       <select id="tz" aria-label="Time zone"><option value="ist">IST</option><option value="utc">UTC</option></select>
     </label>
     <button class="btn ghost" id="rulesBtn" title="Change the rules (change request) and re-run in the browser">⚙ Rules</button>
+    <button class="btn ghost theme-btn" id="themeBtn" title="Switch light / dark theme (L)" aria-label="Switch theme">☀</button>
     <button class="btn ghost" id="helpBtn" title="Keyboard shortcuts" aria-label="Help">?</button>
   </div>
 </header>
@@ -222,6 +227,7 @@
       <div><span>Search incidents</span><span class="mono">/</span></div>
       <div><span>Close panels</span><span class="mono">Esc</span></div>
       <div><span>Toggle IST / UTC</span><span class="mono">t</span></div>
+      <div><span>Light / dark theme</span><span class="mono">l</span></div>
     </div>
   </div>
 </div>

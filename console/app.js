@@ -12,21 +12,40 @@ const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtN = (x, d = 0) => Number(x).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 
-const VENDOR_COLORS = [css('--alpha'), css('--bravo'), css('--charlie'), '#f2a600', '#ee7fac', '#9c9c9c'];
-const VENDOR = { ALPHA: css('--alpha'), BRAVO: css('--bravo'), CHARLIE: css('--charlie') };
-const vcolor = (v) => VENDOR[v] || (VENDOR[v] = VENDOR_COLORS[Object.keys(VENDOR).length % VENDOR_COLORS.length]);
+const EXTRA_VENDOR_COLORS = ['#f2a600', '#ee7fac', '#9c9c9c'];
+let VENDOR = {};
+const vcolor = (v) => VENDOR[v] || (VENDOR[v] = EXTRA_VENDOR_COLORS[(Object.keys(VENDOR).length - 3) % EXTRA_VENDOR_COLORS.length]);
 const STATUS = {
-  U: { label: 'Up', color: '#1d5530', ico: '●' },
-  p: { label: 'Up, partly unavailable', color: '#4f8a39', ico: '◐' },
-  '.': { label: 'Missing row (not an outage)', color: '#4d4d4d', ico: '?' },
-  X: { label: 'Decommissioned', color: '#111111', ico: '×' },
-  ' ': { label: 'Not received yet', color: '#242424', ico: '…' },
+  U: { label: 'Up', color: '', ico: '●' },
+  p: { label: 'Up, partly unavailable', color: '', ico: '◐' },
+  '.': { label: 'Missing row (not an outage)', color: '', ico: '?' },
+  X: { label: 'Decommissioned', color: '', ico: '×' },
+  ' ': { label: 'Not received yet', color: '', ico: '…' },
   d: { label: 'Down 1 interval (not an incident)', color: css('--serious'), ico: '▲' },
   I: { label: 'Down: unplanned incident', color: css('--critical'), ico: '■' },
   M: { label: 'Down: planned, inside window', color: css('--warning'), ico: '◆' },
   S: { label: 'Sleeping: up but no traffic', color: css('--sleep'), ico: '☾' },
 };
 const PROBLEM = new Set(['I', 'M', 'd', 'S']);
+
+/* ---------- theme: every colour the canvas and SVG code uses is read from CSS variables ---------- */
+function readThemeColors() {
+  VENDOR = { ALPHA: css('--alpha'), BRAVO: css('--bravo'), CHARLIE: css('--charlie') };
+  const st = { U: '--st-up', p: '--st-partial', '.': '--st-missing', X: '--st-decom', ' ': '--st-pending', d: '--serious', I: '--critical', M: '--warning', S: '--sleep' };
+  for (const [k, v] of Object.entries(st)) STATUS[k].color = css(v);
+}
+function setTheme(t, animate = true) {
+  const root = document.documentElement;
+  if (animate) { root.classList.add('theming'); setTimeout(() => root.classList.remove('theming'), 300); }
+  root.dataset.theme = t;
+  try { localStorage.setItem('ns-theme', t); } catch { /* private mode */ }
+  $('#themeBtn').textContent = t === 'light' ? '☾' : '☀';
+  $('#themeBtn').title = `Switch to ${t === 'light' ? 'dark' : 'light'} theme (L)`;
+  readThemeColors();
+  if (S.d) { S.tilesKey = ''; renderAll(true); }
+  if ($('#drawer').classList.contains('open')) { if (S.selInc) openIncident(S.selInc); }
+}
+readThemeColors();
 
 const S = {
   d: null, ref: null, engine: 'server', mode: 'results', staticDeploy: false,
@@ -175,7 +194,7 @@ function renderMaintenance() {
 /* ---------- heat map ---------- */
 function renderLegend() {
   const keys = Object.keys(STATUS).filter((k) => k !== ' ' || S.d.live);
-  $('#legend').innerHTML = keys.map((k) => `<span><i style="background:${STATUS[k].color};${k === 'X' || k === ' ' ? 'outline:1px solid #444' : ''}"></i>${STATUS[k].label}</span>`).join('') +
+  $('#legend').innerHTML = keys.map((k) => `<span><i style="background:${STATUS[k].color};${k === 'X' || k === ' ' ? 'outline:1px solid ' + css('--st-outline') : ''}"></i>${STATUS[k].label}</span>`).join('') +
     `<span><i style="background:none;outline:1px dashed ${css('--warning')}"></i>Approved maintenance window</span>`;
 }
 function heatRows() {
@@ -236,7 +255,7 @@ function drawHeat() {
     if (S.selInc) {
       const inc = S.d.incidents.find((i) => i.id === S.selInc);
       const ys = layout.flatMap((b) => b.rows).filter((rw) => S.meta[rw.c].site_id === inc?.site_id).map((rw) => rw.y);
-      if (ys.length) { g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.strokeRect(HEAT.left + inc.start_iv * cw - 3, Math.min(...ys) - 3, (inc.end_iv - inc.start_iv + 1) * cw + 6, Math.max(...ys) - Math.min(...ys) + rowH + 6); }
+      if (ys.length) { g.strokeStyle = css('--ink'); g.lineWidth = 1.5; g.strokeRect(HEAT.left + inc.start_iv * cw - 3, Math.min(...ys) - 3, (inc.end_iv - inc.start_iv + 1) * cw + 6, Math.max(...ys) - Math.min(...ys) + rowH + 6); }
     }
   }
   g.fillStyle = css('--ink-2'); g.font = '11px system-ui'; g.textBaseline = 'top'; g.strokeStyle = css('--axis'); g.lineWidth = 1;
@@ -260,7 +279,7 @@ function drawCursor() {
   ov.width = cv.width; ov.height = cv.height; ov.style.height = cv.style.height;
   const o = ov.getContext('2d'); o.setTransform(dpr, 0, 0, dpr, 0, 0);
   const x = HEAT.left + (S.iv + .5) * h.cw;
-  o.strokeStyle = 'rgba(255,255,255,.85)'; o.lineWidth = 1; o.beginPath(); o.moveTo(x, 0); o.lineTo(x, h.H); o.stroke();
+  o.strokeStyle = css('--cursor'); o.lineWidth = 1; o.beginPath(); o.moveTo(x, 0); o.lineTo(x, h.H); o.stroke();
   if (S.d.live && S.d.edge < nIv()) { const ex = HEAT.left + S.d.edge * h.cw; o.strokeStyle = css('--critical'); o.setLineDash([4, 3]); o.beginPath(); o.moveTo(ex, 0); o.lineTo(ex, h.H); o.stroke(); }
 }
 
@@ -729,6 +748,7 @@ function wire() {
   $('#liveStop').addEventListener('click', () => { if (S.run) { S.run.stop(); setState('idle', 'Stopped'); } });
   $('#rulesBtn').addEventListener('click', () => { renderRules(); openPanel('rules'); });
   $('#helpBtn').addEventListener('click', () => openPanel('help'));
+  $('#themeBtn').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'));
   $('#rulesReset').addEventListener('click', () => { S.rules = {}; localStorage.removeItem('ns-rules'); renderRules(); });
   $('#rulesCopy').addEventListener('click', async () => { await navigator.clipboard.writeText(JSON.stringify(changedRules(), null, 2)); toast('Copied', 'Changed keys as JSON, ready for config.json'); });
   $('#rulesRun').addEventListener('click', async () => {
@@ -746,6 +766,7 @@ function wire() {
     if (e.key === '/') { e.preventDefault(); $('#incSearch').focus(); }
     if (e.key === 't') { S.tz = S.tz === 'ist' ? 'utc' : 'ist'; $('#tz').value = S.tz; renderAll(true); }
     if (e.key === '?') openPanel('help');
+    if (e.key === 'l' || e.key === 'L') setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
   $('#copyNote').addEventListener('click', async () => { await navigator.clipboard.writeText(S.note || ''); toast('Handover note copied'); });
   $('#dlNote').addEventListener('click', () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([S.note || ''], { type: 'text/markdown' })); a.download = `handover-${S.d.handover_ref}.md`; a.click(); });
@@ -769,6 +790,7 @@ function syncTop() {
 }
 async function init() {
   wire();
+  setTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark', false);
   syncTop(); new ResizeObserver(syncTop).observe($('header.top')); new ResizeObserver(syncTop).observe($('#sourcebar'));
   try { S.rules = JSON.parse(localStorage.getItem('ns-rules') || '{}') || {}; } catch { S.rules = {}; }
   try {

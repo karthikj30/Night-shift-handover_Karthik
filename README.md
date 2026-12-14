@@ -110,7 +110,10 @@ One page in plain HTML, CSS and JS. No build step, no framework, no login.
 - **Data notes.** Every finding below, plus this run's rows/s, duplicates, late rows, restarts and peak memory.
 - **Handover note.** Ready-to-paste markdown for the next shift; copy or download it.
 - **⚙ Rules.** Every rule threshold as a form. **Run with these rules** re-streams the feed and shows a **reference vs this run** table of A1–A5. That is how the change request (A6/A7) is answered in the UI.
-- Keyboard: `←` `→` step, `space` play, `/` search, `t` time zone, `?` help, `Esc` close.
+- **Light and dark themes.** The page follows your OS setting on first visit; ☀/☾ in the header (or `l`) switches, and the choice is remembered. The map, charts and status colours are re-read from the theme, so both modes are drawn for their own background, not inverted.
+- Keyboard: `←` `→` step, `space` play, `/` search, `t` time zone, `l` theme, `?` help, `Esc` close.
+
+<img src="docs/map-light.png" alt="Network map in the light theme" width="900">
 
 <img src="docs/sleeping.png" alt="Sleeping-cell cards with evidence and this-day vs other-day traffic" width="900">
 
