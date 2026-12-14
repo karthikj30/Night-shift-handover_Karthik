@@ -35,6 +35,7 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
     <a href="#overview">Overview</a>
     <a href="#broke">What broke</a>
     <a href="#map">Network map</a>
+    <a href="#ran3d">3D RAN Twin</a>
     <a href="#traffic">Traffic</a>
     <a href="#sleeping">Sleeping cells</a>
     <a href="#quality">Data notes</a>
@@ -173,6 +174,47 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
     <div class="snap">
       <div class="snapstats" id="snapStats"></div>
       <div class="tiles" id="tiles" aria-label="Every site at the selected time, grouped by cluster"></div>
+    </div>
+  </section>
+
+  <section class="panel ran3d-panel" id="ran3d">
+    <div class="panel-head">
+      <h2><span class="h-ico">◈</span>3D RAN Digital Twin · Live Constellation &amp; Tower RF Model</h2>
+      <div class="filters">
+        <div class="seg small" id="ran3dModeSeg" role="tablist" aria-label="3D view">
+          <button type="button" data-m3d="clusters" class="on">160-Site Hex Twin</button>
+          <button type="button" data-m3d="mast">3D Cell Tower Mast</button>
+          <button type="button" data-m3d="skyline">48h Traffic Skyline</button>
+        </div>
+        <label id="ran3dMetricWrap" class="small muted">Elevation
+          <select id="ran3dMetric" aria-label="3D elevation metric">
+            <option value="outages">Outage impact &amp; sleeping</option>
+            <option value="live">Live status @ scrubber</option>
+            <option value="sleeping">Sleeping-cell spotlight</option>
+            <option value="trust">Telemetry trust deficit</option>
+          </select>
+        </label>
+        <label id="ran3dSiteWrap" class="small muted" hidden>Site
+          <select id="ran3dSiteSel" aria-label="3D focused site"></select>
+        </label>
+        <button type="button" class="chip" id="ran3dJumpP1" title="Inspect highest-priority P1 outage tower in 3D">⚡ Top P1 Mast</button>
+        <button type="button" class="chip" id="ran3dJumpSleep" title="Inspect a sleeping-cell tower in 3D">☾ Sleeping Mast</button>
+        <button type="button" class="chip on" id="ran3dOrbitBtn">⟳ Auto-orbit</button>
+        <button type="button" class="chip" id="ran3dResetBtn">⌖ Reset view</button>
+      </div>
+    </div>
+    <p class="hint">Interactive 3D telecom visualization bound directly to the active dataset and timeline scrubber. Drag to orbit in 3D, scroll to zoom, and click any 3D tower, sector RF cone, or hourly skyline bar to inspect its counters and incident evidence.</p>
+    <div class="ran3d-stage">
+      <span class="hud-corner tl" aria-hidden="true"></span>
+      <span class="hud-corner tr" aria-hidden="true"></span>
+      <span class="hud-corner bl" aria-hidden="true"></span>
+      <span class="hud-corner br" aria-hidden="true"></span>
+      <div class="ran3d-top-hud">
+        <span class="ran3d-pill"><i class="live-dot"></i> <span id="ran3dSiteMeta">160 sites · 480 directional cells</span></span>
+        <span class="ran3d-pill mono">CORE · S1/X2 BACKHAUL · 700 / 1800 / 2300 MHz</span>
+      </div>
+      <canvas id="ran3dCanvas" aria-label="Interactive 3D telecommunications RAN digital twin model"></canvas>
+      <div class="ran3d-bottom-hud" id="ran3dHud"></div>
     </div>
   </section>
 
@@ -343,6 +385,7 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
 <div id="tip" class="tip" role="tooltip"></div>
 <script src="engine/core.js"></script>
 <script src="engine/runner.js"></script>
+<script src="ran3d.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -120,6 +120,7 @@ function renderAll(full = true) {
   const sk = d.sleeping.map((s) => s.cell_id + s.end_iv).join() + d.live;
   if (full || sk !== S.sleepKey) { renderSleeping(); S.sleepKey = sk; }
   renderQuality();
+  if (window.NSRan3D) NSRan3D.syncDoc(d);
   S.note = NSCore.handoverMarkdown(d);
   $('#note').textContent = S.note;
 }
@@ -535,6 +536,7 @@ function setIv(iv) {
     `<div><span>Network traffic this interval</span><span>${tot.toFixed(1)} GB</span></div>` +
     `<div><span>Active incidents</span><span>${active.map((i) => i.id).join(', ') || '—'}</span></div>`;
   drawCursor();
+  if (window.NSRan3D) NSRan3D.syncIv(S.iv);
 }
 function togglePlay() {
   if (S.playing) { clearInterval(S.playing); S.playing = null; $('#play').textContent = '▶ Play'; return; }
@@ -715,6 +717,7 @@ function stripCanvas(c, a, b, mwList) {
 function openIncident(id) {
   const inc = S.d.incidents.find((i) => i.id === id); if (!inc) return;
   S.selInc = id; $('#follow').checked = false; drawHeat(); setIv(inc.start_iv);
+  if (window.NSRan3D) NSRan3D.focusSite(inc.site_id);
   const a = Math.max(0, inc.start_iv - 24), b = Math.min(nIv() - 1, inc.end_iv + 24);
   const cells = S.sites[inc.site_id].slice().sort(), mw = S.mwBySite[inc.site_id] || [];
   const ep = inc.evidence_pack, sc = inc.severity_components || {}, sev = inc.severity || (inc.planned ? 'planned' : 'P4');
@@ -768,6 +771,7 @@ async function openCell(c) {
   const j = S.engine === 'browser' && S.run ? NSCore.cellDetail(S.d, S.run.store, c) : await api(S.apiPrefix + '/cell/' + encodeURIComponent(c)).catch(() => null);
   if (!j) return;
   const m = j.cell, sr = j.series, n = nIv();
+  if (window.NSRan3D && m?.site_id) NSRan3D.focusSite(m.site_id);
   const counts = {}; [...j.status].forEach((ch) => (counts[ch] = (counts[ch] || 0) + 1));
   const qual = sr.quality || (S.d.quality?.cell_profiles?.cells || []).find((x) => x.cell_id === c);
   const qualHtml = qual ? `<div class="ev-pack"><b>Telemetry Trust Profile · ${qual.quality_score.toFixed(2)} / 100</b>
@@ -836,6 +840,7 @@ function sectorLobeColor(c) {
 }
 
 async function openTopology(siteId) {
+  if (window.NSRan3D) NSRan3D.focusSite(siteId);
   const j = S.engine === 'server' ? await api(S.apiPrefix + '/topology/' + encodeURIComponent(siteId)).catch(() => localSiteTopology(siteId)) : localSiteTopology(siteId);
   if (!j) return;
   const lobes = j.cells.slice(0, 3).map((c, idx) => {
@@ -1415,6 +1420,7 @@ async function init() {
     $('#resultsInfo').textContent = `Python streaming pipeline · ${S.ref.perf.workers} workers · ${fmtN(S.ref.perf.rows_per_sec)} rows/s${S.staticDeploy ? ' · computed at deploy' : ''}`;
     S.iv = S.ref.incidents.find((i) => !i.planned)?.start_iv ?? 0;
     setDoc(S.ref, 'server'); setState('idle');
+    refreshCopilotStatus();
     await syncTriageFromServer();
     if (Object.keys(changedRules()).length) toast('Custom rules active', 'Your saved rule changes apply to browser runs. Open ⚙ Rules to review.', css('--warning'));
   } catch (e) {
