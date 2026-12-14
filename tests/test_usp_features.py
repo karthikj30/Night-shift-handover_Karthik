@@ -2,9 +2,10 @@
 multi-KPI MAD screening, fault-injection replay, and API handover_ref contract.
 Run: python -m unittest -v
 """
-import io
 import json
 import os
+import shutil
+import tempfile
 import unittest
 
 import server
@@ -108,21 +109,32 @@ class UspFeatures(unittest.TestCase):
         c_st, st = server.api_route(base, change, "/api/copilot/status")
         self.assertEqual(c_st, 200)
         self.assertIn("configured", st)
+        self.assertIn("tools", st)
         self.assertNotIn("gsk_", json.dumps(st))
+
+        c_au, au = server.api_route(base, change, "/api/agent/automations")
+        self.assertEqual(c_au, 200)
+        self.assertEqual(len(au["playbooks"]), 3)
 
     def test_copilot_grounding_mocked_groq_and_abstention(self):
         out_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out")
         base_doc, _ = server.State.read(out_dir)
         change_doc, _ = server.State.read(os.path.join(out_dir, "change"))
 
-        # Deterministic fallback abstains on unobservable physical root cause / revenue
+        # Deterministic agent fallback abstains on unobservable physical root cause / revenue
         code_fb, fb = copilot.ask_copilot("What is the hardware root cause and revenue lost?", base_doc, change_doc, api_key="")
         self.assertEqual(code_fb, 200)
-        self.assertEqual(fb["mode"], "deterministic_fallback")
+        self.assertEqual(fb["mode"], "deterministic_agent_fallback")
         self.assertTrue(fb["abstained"])
+        self.assertGreaterEqual(len(fb["steps"]), 1)
 
-        # Mocked Groq HTTP response verifying structured parsing & zero key leakage
+        # Mocked multi-step Groq tool-calling agent (step 1: tool_call, step 2: final JSON)
+        calls = []
+
         class _FakeResp:
+            def __init__(self, payload):
+                self._payload = payload
+
             def __enter__(self):
                 return self
 
@@ -130,30 +142,82 @@ class UspFeatures(unittest.TestCase):
                 return False
 
             def read(self):
-                return json.dumps({
-                    "model": "llama-3.3-70b-versatile",
-                    "usage": {"total_tokens": 123},
-                    "choices": [{"message": {"content": json.dumps({
-                        "answer": "Last night had 3 unplanned incidents: INC-023 (MH5256), INC-025 (MH5540-3), INC-027 (MH3870-2).",
-                        "citations": ["INC-023", "INC-025", "INC-027"],
-                        "abstained": False,
-                        "confidence": "high",
-                        "limitations": ["Single prior-day baseline only."],
-                    })}}],
-                }).encode("utf-8")
+                return json.dumps(self._payload).encode("utf-8")
 
         class _FakeOpener:
             def open(self, req, timeout=25):
-                return _FakeResp()
+                calls.append(json.loads(req.data.decode("utf-8")))
+                if len(calls) == 1:
+                    return _FakeResp({
+                        "model": "openai/gpt-oss-120b",
+                        "usage": {"total_tokens": 110},
+                        "choices": [{"message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "query_incidents", "arguments": "{\"severity\":\"P1\",\"planned\":false}"},
+                            }],
+                        }}],
+                    })
+                return _FakeResp({
+                    "model": "openai/gpt-oss-120b",
+                    "usage": {"total_tokens": 90},
+                    "choices": [{"message": {
+                        "role": "assistant",
+                        "content": json.dumps({
+                            "answer": "INC-023 (MH5256) was the P1 whole-site outage last night (90 min).",
+                            "citations": ["INC-023", "MH5256"],
+                            "abstained": False,
+                            "confidence": "high",
+                            "limitations": ["Single prior-day baseline only."],
+                            "recommended_actions": ["Dispatch field crew to MH5256."],
+                        }),
+                    }}],
+                })
 
-        code_g, res_g = copilot.ask_copilot(
-            "What broke last night?", base_doc, change_doc, api_key="gsk_fake_test_key", opener=_FakeOpener()
+        code_g, res_g = copilot.run_noc_agent(
+            "What P1 outage broke last night?", base_doc, change_doc, api_key="gsk_fake_test_key", opener=_FakeOpener()
         )
         self.assertEqual(code_g, 200)
-        self.assertEqual(res_g["mode"], "groq")
-        self.assertFalse(res_g["abstained"])
+        self.assertEqual(res_g["mode"], "groq_agent")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(res_g["steps"]), 1)
+        self.assertEqual(res_g["steps"][0]["tool"], "query_incidents")
         self.assertIn("INC-023", res_g["citations"])
         self.assertNotIn("gsk_fake_test_key", json.dumps(res_g))
+
+    def test_agent_automations_triage_and_watchdog(self):
+        out_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out")
+        base_doc, _ = server.State.read(out_dir)
+        change_doc, _ = server.State.read(os.path.join(out_dir, "change"))
+        tmp = tempfile.mkdtemp(prefix="ns_agent_test_")
+        try:
+            triage_path = os.path.join(tmp, "triage.json")
+            log_path = os.path.join(tmp, "auto.json")
+            # Auto-triage P1 & sleeping cells (deterministic agent mode)
+            code1, res1 = copilot.run_automation(
+                "auto_triage_p1_and_sleepers", base_doc, change_doc,
+                api_key="", triage_path=triage_path, automation_log_path=log_path,
+            )
+            self.assertEqual(code1, 200)
+            self.assertEqual(res1["playbook_id"], "auto_triage_p1_and_sleepers")
+            self.assertGreaterEqual(len(res1["executed_actions"]), 1)
+            tstore = copilot.load_triage_store(triage_path)
+            self.assertEqual(tstore["handover_ref"], "NOC-8239")
+            self.assertTrue(any(v["status"] == "escalated" for v in tstore["items"].values()))
+
+            # Integrity watchdog automation (runs 6-scenario fault-injection replay)
+            code2, res2 = copilot.run_automation(
+                "integrity_watchdog", base_doc, change_doc,
+                api_key="", triage_path=triage_path, automation_log_path=log_path,
+            )
+            self.assertEqual(code2, 200)
+            self.assertTrue(any(a["tool"] == "run_fault_injection_replay" and a["all_passed"] for a in res2["executed_actions"]))
+            self.assertEqual(len(copilot.load_automation_runs(log_path)), 2)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

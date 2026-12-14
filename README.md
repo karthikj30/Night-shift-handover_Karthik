@@ -10,7 +10,7 @@ What broke last night · how much traffic the network carried · which cells loo
 [![Live console](https://img.shields.io/badge/live%20console-night--shift--handover.vercel.app-000?logo=vercel)](https://night-shift-handover.vercel.app)
 ![Python](https://img.shields.io/badge/python-3.9%2B%20·%20stdlib%20only-3776ab?logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-2ea44f)
-![Tests](https://img.shields.io/badge/tests-15%20passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-16%20passing-2ea44f)
 ![handover_ref](https://img.shields.io/badge/handover__ref-NOC--8239-9887ef)
 
 [Answers](#-answers) · [Run it](#-run-it) · [Console](#-the-console) · [Pipeline](#-the-pipeline) · [Rules](#-the-rules-as-implemented) · [Sleeping cells](#-sleeping-cells) · [Dictionary error](#-what-the-dictionary-gets-wrong) · [Change request](#-change-request) · [Rows/s](#-rows-per-second) · [What I cut](#-what-i-cut)
@@ -83,6 +83,7 @@ Then open **http://localhost:8000**. The second command is the change request (A
 | `python3 -m pipeline.run --workers 4 --rate 20000` | replay the file as a live feed at 20k rows/s; follow it on `GET /api/progress` |
 | `python3 -m unittest -v` | rules R1–R7, worker invariance, trust profiles, evidence packs &amp; replay suite |
 | `python3 -m pipeline.replay` | synthetic fault-injection verification (6 scenarios, reconciliation error &amp; F1) |
+| `python3 -m pipeline.copilot --auto shift_handover_brief` | run an autonomous Groq NOC shift playbook (`--ask "..."` for interactive queries) |
 | `python3 tools/bench.py --workers 1 4 --runs 5` | rows/s with 1 and 4 workers |
 | `pip install pandas && python3 tools/verify_pandas.py [--change-request]` | independent recomputation of A1–A4 (or A6/A7) |
 | `node tools/check_browser_engine.js [--change-request]` | checks that the in-browser engine matches the Python output exactly |
@@ -112,7 +113,7 @@ One page in plain HTML, CSS and JS. No build step, no framework, no login.
 - **Answers A1–A7.** A6/A7 sit in their own row with a *What changed* list: each incident added or removed and why. **Original rules ⇄ After change request** at the top switches every panel between the two Python runs.
 - **A1–A5** come with context. During a live run they are marked *provisional*. After a run with changed rules, each tile shows its **difference from the reference**. **Copy answers** puts them on the clipboard for the submission form.
 - **What broke.** Last night vs the night before (click a card to filter), an **Alert lifecycle & repeat-offender sites** strip, then the incident table: unplanned / planned / all filter, priority (`P1`–`P4`) filter, deterministic fingerprint (`whole_site_outage`, `late_revealed_outage`, etc.), handover triage (`New` / `Ack` / `Ticketed`), free-text search (`/`), IST ⇄ UTC, duration, cells down, and estimated GB not carried. Click a row to see the incident **cell by cell as 5-minute squares** with the maintenance window drawn in, its **Evidence Pack & Severity Breakdown** (downloadable as JSON), and a **Site topology →** drawer showing co-located sectors and cluster peers. Single-interval blips and maintenance outcomes are listed separately.
-- **🤖 NOC Evidence Copilot (Groq AI).** Drawer in the header (`🤖 Copilot`) backed by `POST /api/copilot/ask` (`pipeline/copilot.py`). Retrieves exact canonical records (`A1`–`A7`, `INC-xxx`, sleeping cells, trust profiles, dictionary findings) before calling Groq (`openai/gpt-oss-120b` via `GROQ_API_KEY` in `.env`), returns clickable record citations, and explicitly abstains when asked for physical root cause, subscriber/revenue loss, or radio neighbour handovers absent from the 48 h CSVs. Falls back deterministically if offline or unconfigured.
+- **🤖 Groq NOC AI Agent &amp; Shift Automations.** Drawer in the header (`🤖 Copilot`) backed by `POST /api/agent/run` and `POST /api/agent/automations/run` (`pipeline/copilot.py`). Runs a multi-step tool-calling loop over canonical pipeline tools (`query_incidents`, `get_incident_evidence`, `get_sleeping_cells`, `get_telemetry_trust`, `get_site_topology`, `triage_incident`, `run_fault_injection_replay`), shows its tool trace and executed actions, returns clickable record citations, and abstains on unobservable data (physical root cause, subscriber/revenue loss, neighbour adjacency). Includes three one-click shift automations (*Shift Handover Brief*, *Auto-Triage P1 &amp; Sleepers*, *Integrity &amp; Replay Watchdog*) and falls back deterministically if offline or unconfigured.
 - **Network map.** Every cell × every 5-minute interval, grouped by cluster, coloured up / partial / missing / decommissioned / blip / unplanned / planned / sleeping, with approved windows as dashed boxes. Hover for detail; click to open. Below it, a **time scrubber** (▶ play, ← →) shows every site as a 3-cell tile at that moment.
 - **Traffic.** Network and per-vendor GB, hourly or per 5 min, with incident starts marked. **PRB by vendor** has a toggle that shows CHARLIE *as reported*, so the dictionary error is visible.
 - **Sleeping-cell suspects.** One evidence card per cell: silent stretch, users &amp; call attempts now vs usual, cell trust score, siblings on the same tower, and a "this day vs the other day" chart with the silence shaded.
@@ -139,7 +140,9 @@ Every JSON document includes **`"handover_ref": "NOC-8239"`**.
 | `/api/impact/summary` | estimated traffic shortfall proxy (outages + sleeping) &amp; priority mix |
 | `/api/patterns` | deterministic incident fingerprint grouping, repeat-offender sites &amp; alert lifecycle |
 | `/api/topology/<site_id>` | co-located cells on the site, sibling correlation &amp; cluster peer summary |
-| `/api/copilot/status` | whether `GROQ_API_KEY` is configured on the server (never exposes the key) |
+| `/api/copilot/status` | whether `GROQ_API_KEY` is configured on the server and available agent tools |
+| `/api/triage` | persistent NOC incident triage log (`GET` / `POST`) synced between UI and agent |
+| `/api/agent/automations` | available autonomous shift playbooks and recent execution history |
 | `/api/maintenance` | windows and what happened in them |
 | `/api/sleeping` | suspects with evidence, near misses, method parameters |
 | `/api/timeline` | status matrix for the map |
@@ -152,7 +155,8 @@ Every JSON document includes **`"handover_ref": "NOC-8239"`**.
 | `/api/change/...` | every endpoint above for the run after the change request, e.g. `/api/change/incidents` |
 | **POST** `/api/rerun?workers=4` | re-run both pipelines with the current `config.json` |
 | **POST** `/api/replay?workers=2` | run the 6-scenario synthetic fault-injection verification suite |
-| **POST** `/api/copilot/ask` | ask the evidence-grounded Groq NOC Copilot (`{"question": "...", "view": "base\|change"}`) |
+| **POST** `/api/agent/run` (or `/api/copilot/ask`) | run the multi-step tool-using Groq NOC AI Agent (`{"question": "...", "view": "base\|change"}`) |
+| **POST** `/api/agent/automations/run` | execute an autonomous shift playbook (`{"playbook_id": "shift_handover_brief\|auto_triage_p1_and_sleepers\|integrity_watchdog"}`) |
 
 ---
 

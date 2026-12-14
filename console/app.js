@@ -52,12 +52,21 @@ const S = {
   tz: 'ist', incFilter: 'unplanned', sevFilter: 'any', incSearch: '', night: 'any', trustFilter: 'flagged',
   onlyProblems: true, iv: 0, playing: null, res: 12, rawPrb: false, selInc: null,
   run: null, running: false, upload: {}, rules: {}, change: null, view: 'base', apiPrefix: '/api', rulesLate: false, seenInc: new Set(), seenSleep: new Set(), freshInc: new Set(), tilesKey: '', sleepKey: '',
-  triage: {},
+  triage: {}, agentHistory: [],
 };
 try { S.triage = JSON.parse(localStorage.getItem('ns-triage') || '{}') || {}; } catch { S.triage = {}; }
 const triageKey = (i) => i.site_id + ':' + i.start_iv;
-const TRIAGE_NEXT = { new: 'ack', ack: 'ticketed', ticketed: 'new' };
-const TRIAGE_LABEL = { new: 'New', ack: 'Ack', ticketed: 'Ticketed' };
+const TRIAGE_NEXT = { new: 'ack', ack: 'ticketed', ticketed: 'escalated', escalated: 'new' };
+const TRIAGE_LABEL = { new: 'New', ack: 'Ack', ticketed: 'Ticketed', escalated: 'Escalated' };
+function triageStatus(k) { const v = S.triage[k]; return typeof v === 'string' ? v : (v?.status || 'new'); }
+function triageNote(k) { const v = S.triage[k]; return typeof v === 'string' ? '' : (v?.note || ''); }
+async function syncTriageFromServer() {
+  if (S.staticDeploy || S.engine !== 'server') return;
+  try {
+    const res = await api('/api/triage');
+    if (res && res.items) { S.triage = Object.assign({}, S.triage, res.items); renderIncidents(); }
+  } catch {}
+}
 
 /* ---------- time ---------- */
 const start = () => Date.parse(S.d.window.start_utc);
@@ -235,7 +244,7 @@ function renderIncidents() {
   if (q) list = list.filter((i) => [i.id, i.site_id, i.vendor, i.cluster, i.fingerprint || '', i.severity || '', ...i.cells].join(' ').toLowerCase().includes(q));
   const head = `<tr><th>ID</th><th>Priority</th><th>Site</th><th>Cells down</th><th>Vendor</th><th>Start ${tzName()}</th><th>End</th><th class="num">Min</th><th>Type &amp; pattern</th><th class="num">Est. GB lost</th><th>Triage</th></tr>`;
   const rows = list.map((i) => {
-    const tk = triageKey(i), tr = S.triage[tk] || 'new';
+    const tk = triageKey(i), tr = triageStatus(tk), tNote = triageNote(tk);
     const sev = i.severity || (i.planned ? 'planned' : 'P4');
     return `<tr class="click ${S.freshInc.has(i.site_id + ':' + i.start_iv) ? 'new' : ''}" data-inc="${i.id}">
       <td class="mono">${i.id}</td>
@@ -247,16 +256,19 @@ function renderIncidents() {
       <td class="num">${i.duration_min}</td>
       <td>${typeBadge(i)}${i.fingerprint ? ` <span class="fp">${esc(i.fingerprint.replace(/_/g, ' '))}</span>` : ''}</td>
       <td class="num">${i.est_traffic_lost_gb.toFixed(2)}</td>
-      <td><button class="triage ${tr}" data-triage="${esc(tk)}" title="Cycle handover triage state">${TRIAGE_LABEL[tr]}</button></td></tr>`;
+      <td><button class="triage ${tr}" data-triage="${esc(tk)}" title="${esc(tNote || 'Cycle handover triage state')}">${TRIAGE_LABEL[tr] || esc(tr)}</button></td></tr>`;
   }).join('');
   $('#incTable').innerHTML = head + (rows || `<tr><td colspan="11" class="empty">${S.d.live ? 'Nothing yet — incidents appear here as the feed arrives.' : 'No incidents match.'}</td></tr>`);
   $$('#incTable tr[data-inc]').forEach((tr) => tr.addEventListener('click', (e) => { if (!e.target.closest('[data-triage]')) openIncident(tr.dataset.inc); }));
-  $$('#incTable button[data-triage]').forEach((bt) => bt.addEventListener('click', (e) => {
+  $$('#incTable button[data-triage]').forEach((bt) => bt.addEventListener('click', async (e) => {
     e.stopPropagation();
-    const k = bt.dataset.triage, cur = S.triage[k] || 'new', nxt = TRIAGE_NEXT[cur] || 'new';
-    if (nxt === 'new') delete S.triage[k]; else S.triage[k] = nxt;
+    const k = bt.dataset.triage, cur = triageStatus(k), nxt = TRIAGE_NEXT[cur] || 'new';
+    if (nxt === 'new') delete S.triage[k]; else S.triage[k] = { status: nxt, note: triageNote(k), updated_by: 'operator' };
     try { localStorage.setItem('ns-triage', JSON.stringify(S.triage)); } catch {}
     renderIncidents();
+    if (!S.staticDeploy && S.engine === 'server') {
+      api('/api/triage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: k, status: nxt, note: triageNote(k) }) }).catch(() => {});
+    }
   }));
   const b = S.d.blips;
   $('#blipSummary').textContent = `${b.length} single-interval blips (avail_sec = 0 for one interval only — not incidents)`;
@@ -780,14 +792,23 @@ function closePanel(id) {
   else $('#' + id).hidden = true;
 }
 
-/* ---------- Groq NOC Evidence Copilot ---------- */
+/* ---------- Groq NOC AI Agent & Shift Automations ---------- */
 async function refreshCopilotStatus() {
   const b = $('#copilotBadge');
-  if (S.staticDeploy || S.engine === 'browser') { b.textContent = 'local grounded fallback'; return; }
+  if (S.staticDeploy || S.engine === 'browser') {
+    b.textContent = 'local grounded fallback';
+    $$('#agentAutomations button').forEach((bt) => (bt.disabled = true));
+    return;
+  }
+  $$('#agentAutomations button').forEach((bt) => (bt.disabled = false));
   try {
-    const st = await api('/api/copilot/status');
-    b.textContent = st.configured ? `Groq · ${st.model}` : 'fallback (no GROQ_API_KEY)';
-  } catch { b.textContent = 'fallback'; }
+    const [st, au] = await Promise.all([api('/api/copilot/status'), api('/api/agent/automations').catch(() => ({}))]);
+    b.textContent = st.configured ? `Groq Agent · ${st.model}` : 'deterministic agent';
+    if (au.recent_runs && au.recent_runs.length) {
+      const r = au.recent_runs[0];
+      $('#autoStatus').textContent = `last run: ${r.playbook_name} (${r.mode})`;
+    }
+  } catch { b.textContent = 'deterministic agent'; }
 }
 function formatCopilotText(txt) {
   return esc(txt)
@@ -816,31 +837,27 @@ function localCopilotAnswer(q) {
     d.sleeping.forEach((x) => cites.push(x.cell_id));
   }
   if (!parts.length) parts.push(`\`A1\`=${a.A1_clean_readings}, \`A2\`=${a.A2_total_traffic_gb} GB, \`A3\`=${a.A3_unplanned_incidents} unplanned, \`A4\`=${a.A4_mean_prb_pct}% PRB, \`A5\`=${a.A5_sleeping_cells || 'none'}.`);
-  return { mode: 'browser_grounded_fallback', answer: parts.join('\n\n'), citations: [...new Set(cites)], abstained, confidence: abstained ? 'medium' : 'high', limitations: ['Local browser grounded summary (Groq API requires server.py with GROQ_API_KEY).'] };
+  return { mode: 'browser_grounded_fallback', answer: parts.join('\n\n'), citations: [...new Set(cites)], abstained, confidence: abstained ? 'medium' : 'high', steps: [], executed_actions: [], recommended_actions: [], limitations: ['Local browser grounded summary (Groq tool-calling agent requires server.py with GROQ_API_KEY).'] };
 }
-async function askCopilot(question) {
-  const q = question.trim(); if (!q || !S.d) return;
-  const log = $('#copilotLog'), btn = $('#copilotSend');
-  btn.disabled = true; btn.textContent = 'Asking…';
-  let res;
-  try {
-    if (S.staticDeploy || S.engine === 'browser') res = localCopilotAnswer(q);
-    else res = await api('/api/copilot/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, view: S.view }) });
-  } catch (err) {
-    res = { mode: 'error', answer: `Copilot error: ${err.message}`, citations: [], abstained: false, confidence: 'low', limitations: [] };
-  }
-  btn.disabled = false; btn.textContent = 'Ask';
+function renderAgentTurn(title, res) {
+  const log = $('#copilotLog');
   const card = document.createElement('div');
   card.className = 'copilot-turn';
   const citeBtns = (res.citations || []).map((c) => `<button type="button" data-cite="${esc(c)}">${esc(c)}</button>`).join('');
-  card.innerHTML = `<div class="copilot-q">${esc(q)}</div>
+  const steps = res.steps || [];
+  const actions = res.executed_actions || [];
+  const recs = res.recommended_actions || [];
+  card.innerHTML = `<div class="copilot-q">${esc(title)}</div>
     <div class="copilot-a">${formatCopilotText(res.answer || '')}</div>
+    ${actions.length ? `<div class="agent-actions-box"><b>Executed actions (${actions.length}):</b> ${actions.map((a) => esc(a.tool === 'triage_incident' ? `${a.incident_id} → ${a.status}` : `${a.tool} (${a.scenarios_passed}/${a.scenarios_total} pass)`)).join(' · ')}</div>` : ''}
+    ${recs.length ? `<details class="sub-details" open><summary>Recommended next-shift actions (${recs.length})</summary><ul>${recs.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></details>` : ''}
     ${citeBtns ? `<div class="copilot-cites">${citeBtns}</div>` : ''}
     <div class="copilot-meta">
-      <span class="badge">${esc(res.mode)}${res.model ? ' · ' + esc(res.model) : ''}${res.latency_ms ? ' · ' + res.latency_ms + ' ms' : ''}</span>
+      <span class="badge">${esc(res.mode)}${res.model ? ' · ' + esc(res.model) : ''}${res.latency_ms ? ' · ' + res.latency_ms + ' ms' : ''}${steps.length ? ' · ' + steps.length + ' tool step(s)' : ''}</span>
       <span>confidence: ${esc(res.confidence || '—')}</span>
       ${res.abstained ? '<span class="abstain-badge">Abstained (insufficient telemetry)</span>' : ''}
     </div>
+    ${steps.length ? `<details class="agent-steps"><summary>Agent tool trace (${steps.length} steps)</summary><ol>${steps.map((st) => `<li>${esc(st.tool)}(${esc(JSON.stringify(st.args))}) → ${esc(st.summary)}</li>`).join('')}</ol></details>` : ''}
     ${(res.limitations || []).length ? `<details class="sub-details"><summary>Limitations (${res.limitations.length})</summary><ul>${res.limitations.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></details>` : ''}`;
   log.prepend(card);
   $$('[data-cite]', card).forEach((bt) => bt.addEventListener('click', () => {
@@ -849,6 +866,47 @@ async function askCopilot(question) {
     else if (/^MH\d{4}-\d+$/.test(c)) openCell(c);
     else if (/^MH\d{4}$/.test(c)) openTopology(c);
   }));
+}
+async function askCopilot(question) {
+  const q = question.trim(); if (!q || !S.d) return;
+  const btn = $('#copilotSend');
+  btn.disabled = true; btn.textContent = 'Running…';
+  let res;
+  try {
+    if (S.staticDeploy || S.engine === 'browser') res = localCopilotAnswer(q);
+    else {
+      res = await api('/api/agent/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q, view: S.view, history: S.agentHistory.slice(-4), allow_actions: true }),
+      });
+      S.agentHistory.push({ role: 'user', content: q }, { role: 'assistant', content: res.answer || '' });
+      if ((res.executed_actions || []).some((a) => a.tool === 'triage_incident')) await syncTriageFromServer();
+    }
+  } catch (err) {
+    res = { mode: 'error', answer: `Agent error: ${err.message}`, citations: [], abstained: false, confidence: 'low', steps: [], executed_actions: [], limitations: [] };
+  }
+  btn.disabled = false; btn.textContent = 'Ask Agent';
+  renderAgentTurn(q, res);
+}
+async function runAgentAutomation(playbookId, label) {
+  if (S.staticDeploy || S.engine === 'browser') return;
+  const btns = $$('#agentAutomations button');
+  btns.forEach((b) => (b.disabled = true));
+  $('#autoStatus').textContent = `running ${label}…`;
+  try {
+    const res = await api('/api/agent/automations/run', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playbook_id: playbookId, view: S.view }),
+    });
+    $('#autoStatus').textContent = `completed ${res.playbook_name} (${res.mode})`;
+    renderAgentTurn(`⚡ Automation: ${res.playbook_name}`, res);
+    if ((res.executed_actions || []).some((a) => a.tool === 'triage_incident')) await syncTriageFromServer();
+    toast('Automation complete', `${res.playbook_name} · ${(res.steps || []).length} tool step(s)`, css('--good'));
+  } catch (err) {
+    $('#autoStatus').textContent = 'automation failed';
+    toast('Automation failed', err.message, css('--critical'));
+  }
+  btns.forEach((b) => (b.disabled = false));
 }
 
 /* ---------- which Python run: original rules or after the change request ---------- */
@@ -1068,6 +1126,7 @@ function wire() {
   $('#copilotBtn').addEventListener('click', () => openPanel('copilot'));
   $('#copilotForm').addEventListener('submit', (e) => { e.preventDefault(); const inp = $('#copilotInput'); const q = inp.value; inp.value = ''; askCopilot(q); });
   $$('#copilotPrompts button[data-q]').forEach((bt) => bt.addEventListener('click', () => askCopilot(bt.dataset.q)));
+  $$('#agentAutomations button[data-auto]').forEach((bt) => bt.addEventListener('click', () => runAgentAutomation(bt.dataset.auto, bt.textContent.replace(/^▶\s*/, ''))));
   $('#rulesBtn').addEventListener('click', () => { renderRules(); openPanel('rules'); });
   $('#helpBtn').addEventListener('click', () => openPanel('help'));
   $('#themeBtn').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'));
@@ -1145,6 +1204,7 @@ async function init() {
     $('#resultsInfo').textContent = `Python streaming pipeline · ${S.ref.perf.workers} workers · ${fmtN(S.ref.perf.rows_per_sec)} rows/s${S.staticDeploy ? ' · computed at deploy' : ''}`;
     S.iv = S.ref.incidents.find((i) => !i.planned)?.start_iv ?? 0;
     setDoc(S.ref, 'server'); setState('idle');
+    await syncTriageFromServer();
     if (Object.keys(changedRules()).length) toast('Custom rules active', 'Your saved rule changes apply to browser runs. Open ⚙ Rules to review.', css('--warning'));
   } catch (e) {
     console.error(e);

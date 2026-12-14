@@ -161,7 +161,21 @@ def api_get(d, series, p, q=None):
             return 404, {"error": f"unknown site {sid}"}
         return 200, topo
     if p == "/api/copilot/status":
-        return 200, {"configured": bool(os.environ.get("GROQ_API_KEY")), "model": os.environ.get("GROQ_MODEL", pipeline_copilot.DEFAULT_MODEL)}
+        return 200, {
+            "configured": bool(os.environ.get("GROQ_API_KEY")),
+            "model": os.environ.get("GROQ_MODEL", pipeline_copilot.DEFAULT_MODEL),
+            "tools": [t["function"]["name"] for t in pipeline_copilot._tool_schemas(allow_actions=True)],
+        }
+    if p == "/api/triage":
+        return 200, pipeline_copilot.load_triage_store()
+    if p == "/api/agent/automations":
+        return 200, {
+            "playbooks": [
+                {k: v for k, v in pb.items() if k != "prompt"}
+                for pb in pipeline_copilot.AUTOMATIONS.values()
+            ],
+            "recent_runs": pipeline_copilot.load_automation_runs(),
+        }
     if p == "/api/maintenance":
         return 200, {"maintenance": d["maintenance"]}
     if p == "/api/sleeping":
@@ -242,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
             workers = max(1, min(4, int(q.get("workers", ["2"])[0])))
             report = pipeline_replay.run_replay_suite(workers=workers)
             return self.send_json(report, 200 if report["all_passed"] else 500)
-        if u.path == "/api/copilot/ask":
+        if u.path in ("/api/copilot/ask", "/api/agent/run"):
             if State.doc is None:
                 return self.send_json({"error": "no results yet"}, 503)
             try:
@@ -253,9 +267,43 @@ class Handler(BaseHTTPRequestHandler):
             question = body.get("question", "")
             view = body.get("view", "base")
             user_key = body.get("api_key")
+            history = body.get("history")
+            allow_actions = bool(body.get("allow_actions", True))
             change_doc = State.change[0] if State.change else None
-            code, obj = pipeline_copilot.ask_copilot(question, State.doc, change_doc, view=view, api_key=user_key)
+            code, obj = pipeline_copilot.run_noc_agent(
+                question, State.doc, change_doc, view=view, history=history,
+                allow_actions=allow_actions, api_key=user_key,
+            )
             return self.send_json(obj, code)
+        if u.path == "/api/agent/automations/run":
+            if State.doc is None:
+                return self.send_json({"error": "no results yet"}, 503)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except (ValueError, UnicodeDecodeError):
+                return self.send_json({"error": "invalid JSON request body"}, 400)
+            playbook_id = body.get("playbook_id", "shift_handover_brief")
+            view = body.get("view", "base")
+            user_key = body.get("api_key")
+            change_doc = State.change[0] if State.change else None
+            code, obj = pipeline_copilot.run_automation(
+                playbook_id, State.doc, change_doc, view=view, api_key=user_key,
+            )
+            return self.send_json(obj, code)
+        if u.path == "/api/triage":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                store = pipeline_copilot.set_triage_item(
+                    str(body.get("key", "")),
+                    str(body.get("status", "new")),
+                    str(body.get("note", "")),
+                    actor=str(body.get("actor", "operator")),
+                )
+                return self.send_json(store, 200)
+            except (ValueError, UnicodeDecodeError) as exc:
+                return self.send_json({"error": str(exc)}, 400)
         self.send_json({"error": "not found"}, 404)
 
     def do_GET(self):

@@ -227,12 +227,20 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
   <div id="drawerBody"></div>
 </aside>
 
-<aside id="copilotDrawer" class="drawer" aria-hidden="true" aria-label="NOC Copilot">
+<aside id="copilotDrawer" class="drawer" aria-hidden="true" aria-label="NOC AI Agent">
   <div class="drawer-head">
-    <h2>🤖 NOC Evidence Copilot <span class="badge" id="copilotBadge">checking…</span></h2>
+    <h2>🤖 Groq NOC AI Agent <span class="badge" id="copilotBadge">checking…</span></h2>
     <button class="iconbtn" data-close="copilot" aria-label="Close">✕</button>
   </div>
-  <p class="hint">Powered by Groq AI grounded strictly on canonical <code>NOC-8239</code> outputs. Every claim cites record IDs (<code>INC-xxx</code>, <code>MHxxxx-x</code>, <code>A1–A7</code>) and abstains when telemetry lacks alarms, subscriber/revenue data, or neighbour adjacency.</p>
+  <p class="hint">Tool-using Groq AI Agent grounded strictly on canonical <code>NOC-8239</code> outputs. Executes multi-step tool lookups, runs shift automations, syncs triage state, cites exact record IDs, and abstains when telemetry lacks alarms, subscriber/revenue data, or neighbour adjacency.</p>
+  <div class="agent-autos">
+    <div class="agent-autos-head"><b>⚡ Shift Automations</b><span class="muted small" id="autoStatus">one-click autonomous playbooks</span></div>
+    <div class="copilot-prompts" id="agentAutomations">
+      <button class="btn" data-auto="shift_handover_brief" title="Audit last night, sleeping cells, trust &amp; change request">▶ Shift Handover Brief</button>
+      <button class="btn" data-auto="auto_triage_p1_and_sleepers" title="Inspect P1 outages &amp; sleeping cells and escalate P1 in triage log">▶ Auto-Triage P1 &amp; Sleepers</button>
+      <button class="btn" data-auto="integrity_watchdog" title="Audit dictionary/trust and execute 6-scenario fault-injection replay">▶ Integrity &amp; Replay Watchdog</button>
+    </div>
+  </div>
   <div class="copilot-prompts" id="copilotPrompts">
     <button class="chip" data-q="What broke last night? Give incident IDs, sites, and durations.">What broke last night?</button>
     <button class="chip" data-q="Why did A6 and A7 change after the late collector rows?">Why did A6 &amp; A7 change?</button>
@@ -242,8 +250,8 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
     <button class="chip" data-q="What is the physical hardware root cause and subscriber revenue lost for INC-023?">Test abstention (root cause)</button>
   </div>
   <form id="copilotForm" class="copilot-form">
-    <input id="copilotInput" type="text" placeholder="Ask about incidents, sleeping cells, traffic, trust scores, or change request…" autocomplete="off">
-    <button class="btn primary" type="submit" id="copilotSend">Ask</button>
+    <input id="copilotInput" type="text" placeholder="Ask the agent or request triage / verification…" autocomplete="off">
+    <button class="btn primary" type="submit" id="copilotSend">Ask Agent</button>
   </form>
   <div id="copilotLog" class="copilot-log"></div>
 </aside>
