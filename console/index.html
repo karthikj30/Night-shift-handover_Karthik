@@ -12,7 +12,7 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
 <meta name="color-scheme" content="dark light">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -98,9 +98,17 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
   </div>
 </section>
 
+<div class="noc-ticker" id="nocTicker" aria-label="Live RAN telemetry ticker" hidden>
+  <span class="ticker-tag">RAN TELEMETRY · NOC-8239</span>
+  <div class="ticker-viewport"><div class="ticker-track" id="tickerTrack"></div></div>
+</div>
+
 <main>
   <section id="overview" aria-label="Answers">
-    <div class="rf-ribbon" id="rfRibbon" hidden></div>
+    <div class="rf-command" id="rfCommand" hidden>
+      <div class="rf-radar-card" id="rfRadarCard"></div>
+      <div class="rf-ribbon" id="rfRibbon"></div>
+    </div>
     <div class="answers-head">
       <h2>Answers</h2>
       <div class="filters">

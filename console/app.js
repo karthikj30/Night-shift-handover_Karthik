@@ -149,9 +149,66 @@ function renderAnswers() {
   $('#engineNote').textContent = S.d.live ? 'provisional — feed still arriving'
     : (S.engine === 'server' ? (S.view === 'change' ? 'Python pipeline · after the change request' : 'from the Python pipeline')
       : (S.d.change_request ? 'in-browser engine · change request applied' : 'from the in-browser engine'));
+  renderNocTicker();
+  renderRfRadar();
   renderRfRibbon();
   renderUspStrip();
   renderChange();
+}
+
+function renderNocTicker() {
+  const bar = $('#nocTicker'), track = $('#tickerTrack'), d = S.d;
+  if (!bar || !track || !d) return;
+  const a = d.answers, s = d.summary;
+  const p1 = d.incidents.filter((i) => !i.planned && i.severity === 'P1').map((i) => `${i.id} ${i.site_id} (${i.duration_min}m)`).join(', ') || 'none';
+  const items = [
+    ['var(--accent)', `${s.cells} SECTORS · ${s.sites} TOWERS`, '700 / 1800 / 2300 MHz'],
+    ['var(--charlie)', 'A2 TRAFFIC', `${fmtN(a.A2_total_traffic_gb, 2)} GB carried`],
+    ['var(--critical)', 'A3 UNPLANNED', `${a.A3_unplanned_incidents} incidents · P1: ${p1}`],
+    ['var(--sleep)', 'A5 SLEEPING', a.A5_sleeping_cells || 'none'],
+    ['var(--warning)', 'R7 DICTIONARY FIX', `PRB ${a.A4_mean_prb_pct.toFixed(2)}% (${s.prb_mean_unscaled_pct}% raw)`],
+    ['var(--good)', 'TELEMETRY TRUST', `mean ${d.quality?.cell_profiles?.summary?.mean_score ?? '—'}/100`],
+  ];
+  const html = items.map(([c, k, v]) => `<span class="ticker-item"><i class="ticker-dot" style="background:${c}"></i><b>${esc(k)}</b><span>${esc(v)}</span></span>`).join('');
+  bar.hidden = false;
+  track.innerHTML = html + html;
+}
+
+function renderRfRadar() {
+  const cmd = $('#rfCommand'), card = $('#rfRadarCard'), d = S.d;
+  if (!cmd || !card || !d) return;
+  cmd.hidden = false;
+  const un = d.incidents.filter((i) => !i.planned);
+  const p1 = un.find((i) => i.severity === 'P1') || un[0];
+  const slp = d.sleeping[0];
+  const lowCell = d.quality?.cell_profiles?.cells?.[0];
+  card.innerHTML = `
+    <svg class="rf-radar-svg" viewBox="0 0 88 88" aria-hidden="true">
+      <circle cx="44" cy="44" r="40" fill="none" stroke="var(--grid)" stroke-width="1"/>
+      <circle cx="44" cy="44" r="27" fill="none" stroke="var(--grid)" stroke-width="1" stroke-dasharray="3 3"/>
+      <circle cx="44" cy="44" r="14" fill="none" stroke="var(--grid)" stroke-width="1"/>
+      <line x1="44" y1="4" x2="44" y2="84" stroke="var(--grid)" stroke-width="1"/>
+      <line x1="4" y1="44" x2="84" y2="44" stroke="var(--grid)" stroke-width="1"/>
+      <g class="radar-sweep">
+        <path d="M44,44 L44,4 A40,40 0 0,1 78,24 Z" fill="var(--charlie)" opacity="0.18"/>
+        <line x1="44" y1="44" x2="44" y2="4" stroke="var(--charlie)" stroke-width="1.5" opacity="0.75"/>
+      </g>
+      <circle cx="44" cy="44" r="3" fill="var(--charlie)"/>
+      ${p1 ? `<circle class="radar-ping" cx="62" cy="24" r="3" fill="none" stroke="var(--critical)" stroke-width="1.5"/><circle cx="62" cy="24" r="3" fill="var(--critical)"/>` : ''}
+      ${slp ? `<circle cx="24" cy="61" r="3.2" fill="var(--sleep)"/>` : ''}
+      ${lowCell ? `<circle cx="64" cy="62" r="2.6" fill="var(--warning)"/>` : ''}
+    </svg>
+    <div class="rf-radar-info">
+      <div class="k">3-Sector RAN Watch</div>
+      <div class="title">${d.summary.sites} Towers · ${d.summary.cells} Cells</div>
+      <div class="rf-radar-pills">
+        ${p1 ? `<button type="button" data-rinc="${p1.id}" title="Inspect priority incident">${esc(p1.severity || 'INC')} ${esc(p1.site_id)}</button>` : ''}
+        ${slp ? `<button type="button" data-rcell="${esc(slp.cell_id)}" title="Inspect sleeping cell">☾ ${esc(slp.cell_id)}</button>` : ''}
+        ${lowCell ? `<button type="button" data-rcell="${esc(lowCell.cell_id)}" title="Lowest telemetry trust">⚠ ${esc(lowCell.cell_id)}</button>` : ''}
+      </div>
+    </div>`;
+  $$('[data-rinc]', card).forEach((b) => b.addEventListener('click', () => openIncident(b.dataset.rinc)));
+  $$('[data-rcell]', card).forEach((b) => b.addEventListener('click', () => openCell(b.dataset.rcell)));
 }
 
 function renderRfRibbon() {
@@ -771,11 +828,41 @@ function localSiteTopology(siteId) {
   };
 }
 
+function sectorLobeColor(c) {
+  if (c.decommissioned_at || c.status === 'decommissioned') return 'var(--st-decom)';
+  if (c.incidents && c.incidents.length) return 'var(--critical)';
+  if (c.sleeping) return 'var(--sleep)';
+  return 'var(--good)';
+}
+
 async function openTopology(siteId) {
   const j = S.engine === 'server' ? await api(S.apiPrefix + '/topology/' + encodeURIComponent(siteId)).catch(() => localSiteTopology(siteId)) : localSiteTopology(siteId);
   if (!j) return;
+  const lobes = j.cells.slice(0, 3).map((c, idx) => {
+    const deg = idx * 120 - 30;
+    const col = sectorLobeColor(c);
+    return `<g class="sector-lobe" data-tcell="${esc(c.cell_id)}" transform="rotate(${deg} 74 74)" opacity="0.82">
+      <path d="M74,74 L74,16 A58,58 0 0,1 124,45 Z" fill="${col}" fill-opacity="0.32" stroke="${col}" stroke-width="1.8"/>
+      <text x="96" y="38" fill="var(--ink)" font-size="9.5" font-family="var(--mono)" transform="rotate(${-deg} 96 38)">-${esc(c.cell_id.split('-').pop())}</text>
+    </g>`;
+  }).join('');
   openDrawer(`Topology · <span class="mono">${esc(j.site_id)}</span>`, `
     <div class="meta">${vend(j.vendor)} · cluster ${esc(j.cluster)} · ${j.cells.length} co-located sector(s)</div>
+    <h3>3-Sector Tower Azimuth Footprint (${esc(j.site_id)})</h3>
+    <div class="sector-diagram">
+      <svg class="sector-svg" viewBox="0 0 148 148" role="img" aria-label="3-sector antenna azimuth diagram">
+        <circle cx="74" cy="74" r="60" fill="none" stroke="var(--grid)" stroke-dasharray="3 3"/>
+        <circle cx="74" cy="74" r="32" fill="none" stroke="var(--grid)"/>
+        ${lobes}
+        <circle cx="74" cy="74" r="5" fill="var(--ink)"/>
+      </svg>
+      <div class="sector-legend">
+        ${j.cells.map((c) => `<div class="sector-legend-row" data-tcell="${esc(c.cell_id)}">
+          <span><b class="mono">${esc(c.cell_id)}</b> · ${c.band_mhz} MHz</span>
+          <span class="mono" style="color:${sectorLobeColor(c)}">${c.incidents.length ? c.incidents.join(',') : (c.sleeping ? 'sleeping' : (c.decommissioned_at ? 'decom' : 'active'))}</span>
+        </div>`).join('')}
+      </div>
+    </div>
     <h3>Co-located cells on ${esc(j.site_id)}</h3>
     <table><tr><th>Cell</th><th>Band</th><th>Status</th><th class="num">Trust</th><th>Incidents / Sleeping</th></tr>
       ${j.cells.map((c) => `<tr class="click" data-tcell="${esc(c.cell_id)}"><td class="mono">${esc(c.cell_id)}</td><td>${c.band_mhz} MHz</td><td>${esc(c.status)}</td><td class="num mono">${c.quality_score ?? '—'}</td><td>${c.incidents.join(', ') || (c.sleeping ? '<span class="sev P2">sleeping</span>' : '—')}</td></tr>`).join('')}
@@ -788,7 +875,7 @@ async function openTopology(siteId) {
       ${j.cluster_peers.slice(0, 12).map((p) => `<tr class="click" data-tsite="${esc(p.site_id)}"><td class="mono">${esc(p.site_id)}</td><td>${vend(p.vendor)}</td><td class="num">${p.unplanned_incidents}</td><td class="num">${p.planned_incidents}</td><td class="num">${p.sleeping_cells}</td></tr>`).join('')}
     </table>
     <div class="ev-pack"><ul>${(j.limitations || []).map((l) => `<li>${esc(l)}</li>`).join('')}</ul></div>`);
-  $$('#drawerBody tr[data-tcell]').forEach((tr) => tr.addEventListener('click', () => openCell(tr.dataset.tcell)));
+  $$('#drawerBody [data-tcell]').forEach((el) => el.addEventListener('click', () => openCell(el.dataset.tcell)));
   $$('#drawerBody tr[data-tinc]').forEach((tr) => tr.addEventListener('click', () => openIncident(tr.dataset.tinc)));
   $$('#drawerBody tr[data-tsite]').forEach((tr) => tr.addEventListener('click', () => openTopology(tr.dataset.tsite)));
 }
