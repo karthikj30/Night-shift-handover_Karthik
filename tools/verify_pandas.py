@@ -1,6 +1,11 @@
-"""Independent cross-check: recompute A1-A4 the slow, obvious way with pandas
+"""Independent cross-check: recompute the answers the slow, obvious way with pandas
 (whole file in memory - exactly what the pipeline must NOT do) and compare
-with out/results.json.   pip install pandas ; python tools/verify_pandas.py"""
+with the pipeline's output.
+
+    pip install pandas
+    python tools/verify_pandas.py                    # A1-A4  vs out/results.json
+    python tools/verify_pandas.py --change-request   # A6/A7  vs out/change/results.json
+                                                     # (kpi_late.csv added, 3 down intervals)"""
 import json
 import os
 import sys
@@ -9,7 +14,11 @@ import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D = os.path.join(ROOT, "data")
+CR = "--change-request" in sys.argv
+MIN_RUN = 3 if CR else 2
 df = pd.read_csv(os.path.join(D, "kpi_5min.csv"))
+if CR:   # the collector's held rows: more than 2 h late, accepted by the change request; R1 still applies
+    df = pd.concat([df, pd.read_csv(os.path.join(D, "kpi_late.csv"))], ignore_index=True)
 cells = pd.read_csv(os.path.join(D, "cells.csv"))
 mw = pd.read_csv(os.path.join(D, "maintenance.csv"))
 
@@ -32,7 +41,7 @@ for cid, g in cl[cl.avail_sec == 0].groupby("cell_id"):
         if v == p + 1:
             p = v
             continue
-        if p - s + 1 >= 2:
+        if p - s + 1 >= MIN_RUN:
             runs.append((cid.rsplit("-", 1)[0], s, p))
         if v is not None:
             s = p = v
@@ -53,8 +62,13 @@ for site, s, e in inc:
 
 mine = {"A1_clean_readings": len(cl), "A2_total_traffic_gb": round(cl.vol.sum() / 1e9, 2),
         "A3_unplanned_incidents": int(unplanned), "A4_mean_prb_pct": round(prb.mean(), 2)}
-with open(os.path.join(ROOT, "out", "results.json")) as f:
+if CR:
+    mine = {"A6_total_traffic_gb": mine["A2_total_traffic_gb"], "A7_unplanned_incidents": mine["A3_unplanned_incidents"],
+            "A1_clean_readings": mine["A1_clean_readings"], "A4_mean_prb_pct": mine["A4_mean_prb_pct"]}
+with open(os.path.join(ROOT, "out", "change" if CR else "", "results.json")) as f:
     theirs = json.load(f)["answers"]
+if CR:
+    theirs = dict(theirs, A6_total_traffic_gb=theirs["A2_total_traffic_gb"], A7_unplanned_incidents=theirs["A3_unplanned_incidents"])
 ok = True
 for k, v in mine.items():
     same = theirs[k] == v

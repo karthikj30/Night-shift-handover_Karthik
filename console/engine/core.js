@@ -50,40 +50,73 @@
       this.full = cfg.interval_min * 60; this.downAt = cfg.down_when_avail_sec_at_most;
       this.cols = cols; this.cellIndex = cellIndex;
       this.open = new Map(); this.closedUpto = 0; this.last = new Map(); this.out = []; this.buffered = 0; this.ivCache = new Map();
+      this.kept = new Map();      // cid -> kept clean readings per interval (for the correction feed)
+      this.pending = new Map();   // cid -> Map(iv -> row): late rows for closed intervals
       this.stats = { rows_in: 0, too_late: 0, out_of_range: 0, unknown_cell: 0, bad_rows: 0, duplicates: 0, dup_value_conflicts: 0,
-        dup_kib_scaled: 0, clean: 0, restarts: 0, max_open_intervals: 0, max_buffered_rows: 0 };
+        dup_kib_scaled: 0, clean: 0, restarts: 0, max_open_intervals: 0, max_buffered_rows: 0,
+        late_rows: 0, late_filled: 0, late_replaced: 0, late_ignored: 0, late_open: 0, late_cells: 0 };
     }
     iv(ts) { let v = this.ivCache.get(ts); if (v === undefined) { const t = parseUtc(ts); v = Number.isNaN(t) ? NaN : Math.floor((t - this.startMs) / this.stepMs); this.ivCache.set(ts, v); } return v; }
-    ingest(lines, closeIv) {
+    parse(raw) {
       const c = this.cols, st = this.stats;
+      const p = raw.replace(/\r$/, '').split(',');
+      const cid = p[c.cell_id], iv = this.iv(p[c.ts] || '');
+      const seq = Number(p[c.ingest_seq]), dl = Number(p[c.dl_bytes_total]), ps = p[c.prb_util];
+      const prb = ps === '' || ps === undefined ? null : Number(ps);
+      const rrc = p[c.rrc_conn] ? Number(p[c.rrc_conn]) : 0, avail = Number(p[c.avail_sec]);
+      if (cid === undefined || Number.isNaN(iv) || !Number.isFinite(seq) || !Number.isFinite(dl) || !Number.isFinite(avail) || (prb !== null && Number.isNaN(prb)) || Number.isNaN(rrc)) { st.bad_rows++; return null; }
+      if (!(cid in this.cellIndex)) { st.unknown_cell++; return null; }
+      if (iv < 0 || iv >= this.n) { st.out_of_range++; return null; }
+      return [cid, iv, [seq, dl, prb, rrc, avail]];
+    }
+    mergeOpen(cid, iv, row) {
+      const st = this.stats;
+      let b = this.open.get(iv); if (!b) { b = new Map(); this.open.set(iv, b); }
+      const prev = b.get(cid);
+      if (!prev) { b.set(cid, row); this.buffered++; return; }
+      st.duplicates++; // R1: highest ingest_seq wins
+      const [win, lose] = row[0] > prev[0] ? [row, prev] : [prev, row];
+      b.set(cid, win);
+      if (win[1] !== lose[1]) { st.dup_value_conflicts++; if (lose[1] && win[1] / lose[1] >= 1000 && win[1] / lose[1] <= 1030) st.dup_kib_scaled++; }
+    }
+    ingest(lines, closeIv) {
+      const st = this.stats;
       for (const raw of lines) {
         st.rows_in++;
-        const p = raw.replace(/\r$/, '').split(',');
-        const cid = p[c.cell_id], iv = this.iv(p[c.ts] || '');
-        const seq = Number(p[c.ingest_seq]), dl = Number(p[c.dl_bytes_total]), ps = p[c.prb_util];
-        const prb = ps === '' || ps === undefined ? null : Number(ps);
-        const rrc = p[c.rrc_conn] ? Number(p[c.rrc_conn]) : 0, avail = Number(p[c.avail_sec]);
-        if (cid === undefined || Number.isNaN(iv) || !Number.isFinite(seq) || !Number.isFinite(dl) || !Number.isFinite(avail) || (prb !== null && Number.isNaN(prb)) || Number.isNaN(rrc)) { st.bad_rows++; continue; }
-        if (!(cid in this.cellIndex)) { st.unknown_cell++; continue; }
-        if (iv < 0 || iv >= this.n) { st.out_of_range++; continue; }
-        if (iv < this.closedUpto) { st.too_late++; continue; }
-        let b = this.open.get(iv); if (!b) { b = new Map(); this.open.set(iv, b); }
-        const row = [seq, dl, prb, rrc, avail], prev = b.get(cid);
-        if (!prev) { b.set(cid, row); this.buffered++; }
-        else { // R1: highest ingest_seq wins
-          st.duplicates++;
-          const [win, lose] = seq > prev[0] ? [row, prev] : [prev, row];
-          b.set(cid, win);
-          if (win[1] !== lose[1]) { st.dup_value_conflicts++; if (lose[1] && win[1] / lose[1] >= 1000 && win[1] / lose[1] <= 1030) st.dup_kib_scaled++; }
-        }
+        const r = this.parse(raw); if (!r) continue;
+        if (r[1] < this.closedUpto) { st.too_late++; continue; } // R2
+        this.mergeOpen(r[0], r[1], r[2]);
       }
       if (this.buffered > st.max_buffered_rows) st.max_buffered_rows = this.buffered;
       if (this.open.size > st.max_open_intervals) st.max_open_intervals = this.open.size;
       if (closeIv > this.closedUpto) { for (let iv = this.closedUpto; iv < Math.min(closeIv, this.n); iv++) this.finalize(iv); this.closedUpto = Math.min(closeIv, this.n); }
     }
+    /* Change request 1: rows the offline collector held back. They bypass R2; R1 still decides. */
+    ingestLate(lines) {
+      const st = this.stats;
+      for (const raw of lines) {
+        const r = this.parse(raw); if (!r) continue;
+        const [cid, iv, row] = r; st.late_rows++;
+        if (iv >= this.closedUpto) {            // still open: an ordinary R1 merge
+          st.late_open++;
+          const prev = this.open.get(iv)?.get(cid);
+          if (!prev) st.late_filled++; else if (row[0] > prev[0]) st.late_replaced++; else st.late_ignored++;
+          this.mergeOpen(cid, iv, row); continue;
+        }
+        let h = this.pending.get(cid); if (!h) { h = new Map(); this.pending.set(cid, h); }
+        const prev = h.get(iv); if (prev) st.duplicates++;
+        if (!prev || row[0] > prev[0]) h.set(iv, row);
+      }
+    }
+    keep(cid) {
+      let k = this.kept.get(cid);
+      if (!k) { const n = this.n; k = { seq: new Float64Array(n).fill(-1), row: new Array(n) }; this.kept.set(cid, k); }
+      return k;
+    }
     finalize(iv) {
       const b = this.open.get(iv); if (!b) return; this.open.delete(iv); this.buffered -= b.size;
       for (const [cid, row] of b) {
+        const k = this.keep(cid); k.seq[iv] = row[0]; k.row[iv] = row;
         const [, dl, prb, rrc, avail] = row; const last = this.last.get(cid);
         let vol, restart = 0;
         if (last === undefined) vol = 0; else if (dl < last) { vol = dl; restart = 1; this.stats.restarts++; } else vol = dl - last; // R3
@@ -92,7 +125,35 @@
         this.out.push(this.cellIndex[cid], iv, code, vol, rrc, avail, prb === null ? NaN : prb, restart);
       }
     }
-    finish() { for (let iv = this.closedUpto; iv < this.n; iv++) this.finalize(iv); this.closedUpto = this.n; }
+    /* Merge held late rows into a cell's kept readings (R1) and re-emit the whole cell in time order. */
+    rebuild(cid) {
+      const st = this.stats, k = this.keep(cid), n = this.n;
+      let old = 0; for (let iv = 0; iv < n; iv++) if (k.seq[iv] >= 0) old++;
+      let oldRestarts = 0, prevDl;
+      for (let iv = 0; iv < n; iv++) if (k.seq[iv] >= 0) { const dl = k.row[iv][1]; if (prevDl !== undefined && dl < prevDl) oldRestarts++; prevDl = dl; }
+      for (const [iv, row] of this.pending.get(cid)) {
+        if (k.seq[iv] < 0) { st.late_filled++; } else if (row[0] > k.seq[iv]) { st.late_replaced++; st.duplicates++; } else { st.late_ignored++; st.duplicates++; continue; }
+        k.seq[iv] = row[0]; k.row[iv] = row;
+      }
+      st.clean -= old; st.restarts -= oldRestarts;
+      let last;
+      for (let iv = 0; iv < n; iv++) {
+        if (k.seq[iv] < 0) continue;
+        const [, dl, prb, rrc, avail] = k.row[iv];
+        let vol, restart = 0;
+        if (last === undefined) vol = 0; else if (dl < last) { vol = dl; restart = 1; st.restarts++; } else vol = dl - last;
+        last = dl; st.clean++;
+        const code = avail <= this.downAt ? C_DOWN : (avail >= this.full ? C_UP : C_PARTIAL);
+        this.out.push(this.cellIndex[cid], iv, code, vol, rrc, avail, prb === null || Number.isNaN(prb) ? NaN : prb, restart);
+      }
+      this.last.set(cid, last);
+    }
+    finish() {
+      for (let iv = this.closedUpto; iv < this.n; iv++) this.finalize(iv);
+      this.closedUpto = this.n;
+      for (const cid of this.pending.keys()) this.rebuild(cid);
+      this.stats.late_cells = this.pending.size;
+    }
     drain() { const a = Float64Array.from(this.out); this.out = []; return a; }
   }
 
@@ -309,12 +370,14 @@
           `. The data wins: ${fracV.length ? fracV.join(', ') + ' readings are multiplied by 100 before averaging' : 'no vendor needed rescaling'}. Unscaled mean would be ${prbRaw === null ? '-' : prbRaw.toFixed(2)}%, scaled mean is ${prbCnt ? (prbSum / prbCnt).toFixed(2) : '-'}%.` },
       { severity: 'data', title: 'Duplicate rows can carry a counter in the wrong unit',
         detail: `${st.duplicates} duplicate readings. In ${st.dup_value_conflicts} of them the copies disagree on dl_bytes_total, and in ${st.dup_kib_scaled} the losing copy is ~1/1024 of the winner (KiB instead of bytes). R1 (highest ingest_seq wins) keeps the byte value.` },
-      { severity: 'data', title: 'Late rows stay within the 2 hour promise',
+      { severity: 'data', title: 'Late rows in the main feed stay within the 2 hour promise',
         detail: `${st.too_late} rows arrived more than ${cfg.late_tolerance_min} min behind the newest row and were dropped (R2). Peak ${st.max_open_intervals} open intervals / ${st.max_buffered_rows} rows held in memory.` },
       { severity: 'data', title: 'Missing readings', detail: `${missing} expected readings never arrived (grey on the map). They are not counted as down (R4).` },
       { severity: 'data', title: 'Counter restarts', detail: `${st.restarts} readings were lower than the previous one; each counted as the reading itself (R3).` },
       { severity: 'data', title: 'Maintenance times are local (IST)', detail: `Windows are read as UTC+${Math.floor(cfg.maintenance_tz_offset_min / 60)}:${p2(cfg.maintenance_tz_offset_min % 60)} and converted to UTC before matching outages.` },
     ];
+    if (st.late_rows) findings.unshift({ severity: 'change', title: 'Change request: late collector rows accepted',
+      detail: `${st.late_rows} rows held by an offline collector arrived after their intervals were closed. They bypass R2 and are merged with R1: ${st.late_filled} filled gaps, ${st.late_replaced} replaced a kept reading, ${st.late_ignored} lost to a higher ingest_seq. ${st.late_cells} cell(s) were rebuilt from their corrected readings.` });
     if (ctx.notes) ctx.notes.forEach((t) => findings.push({ severity: 'data', title: t[0], detail: t[1] }));
 
     const elapsed = ctx.elapsed || 0;
@@ -331,6 +394,8 @@
       perf: { workers: ctx.workers, rows: ctx.rows, ingest_seconds: rN(elapsed, 3), rows_per_sec: elapsed ? Math.round(ctx.rows / elapsed) : 0,
         detect_seconds: 0, batch_size: ctx.batch, engine: 'browser (Web Workers)' },
       quality: { stats: st, prb_scales: scales, findings },
+      change_request: ctx.changeRequest ? { ...ctx.changeRequest, late_rows: st.late_rows, late_filled: st.late_filled, late_replaced: st.late_replaced,
+        late_ignored: st.late_ignored, late_cells: st.late_cells, late_into_open_intervals: st.late_open } : null,
       config: cfg, incidents, maintenance: mw, blips, sleeping, sleeping_near_misses: near.slice(0, 15).map((r) => { const x = { ...r }; return x; }),
       cells, timeline: { cells: cells.map((c) => c.cell_id), rows: rows.map((r) => r.join('')) },
       traffic_gb_per_interval: Object.fromEntries(vendors.map((v) => [v, Array.from(volIv[v], (x) => rN(x / gb, 4))])),

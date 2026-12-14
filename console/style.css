@@ -275,7 +275,8 @@ td.num, th.num { text-align: right; }
 .modal { position: fixed; inset: 0; background: var(--scrim); z-index: 60; display: grid; place-items: center; padding: 20px; }
 .modal-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 18px 20px; width: min(860px, 100%); box-shadow: 0 30px 80px var(--shadow); }
 .small-card { width: min(420px, 100%); }
-.drops { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.drops { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+@media (max-width: 1000px) { .drops { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 760px) { .drops { grid-template-columns: 1fr; } .rules { grid-template-columns: 1fr; } }
 .drop { border: 1.5px dashed var(--axis); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; min-height: 140px; transition: border-color .15s, background .15s; }
 .drop:hover, .drop.over { border-color: var(--accent); background: rgba(51,140,237,.06); }
@@ -308,3 +309,21 @@ html.theming, html.theming * { transition: background-color .25s, color .25s, bo
 /* light: warning-yellow text needs a darker step to stay readable */
 :root[data-theme="light"] .tile .delta { color: #8a5a00; background: rgba(242,166,0,.16); }
 :root[data-theme="light"] .finding.dictionary { background: rgba(242,166,0,.08); }
+
+/* change request */
+.cr { margin-top: 14px; }
+.cr-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.cr-head h3 { margin: 0; }
+.cr-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; align-items: start; }
+.answers.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cr-why { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; font-size: 13px; }
+.cr-why ul { margin: 6px 0 0; padding-left: 18px; }
+.cr-why li { margin: 3px 0; }
+.cr-why .plus { color: var(--critical); font-weight: 600; }
+.cr-why .minus { color: var(--good); font-weight: 600; }
+@media (max-width: 1000px) { .cr-grid { grid-template-columns: 1fr; } }
+.seg.small button { padding: 4px 10px; font-size: 12.5px; }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.cr-box { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 10px; margin-bottom: 12px; }
+.cr-box .check { white-space: normal; }
+.finding.change { border-color: var(--accent); }

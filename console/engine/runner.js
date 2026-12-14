@@ -78,7 +78,8 @@
       const flushAll = async () => { for (let w = 0; w < K; w++) if (batches[w].length) await send(w, maxIv - lateIv); };
       const stats = () => {
         const s = {}; wstats.filter(Boolean).forEach((x) => Object.entries(x).forEach(([k, v]) => (s[k] = k.startsWith('max_') ? Math.max(s[k] || 0, v) : (s[k] || 0) + v)));
-        ['rows_in', 'too_late', 'out_of_range', 'unknown_cell', 'bad_rows', 'duplicates', 'dup_value_conflicts', 'dup_kib_scaled', 'clean', 'restarts', 'max_open_intervals', 'max_buffered_rows'].forEach((k) => (s[k] = s[k] || 0));
+        ['rows_in', 'too_late', 'out_of_range', 'unknown_cell', 'bad_rows', 'duplicates', 'dup_value_conflicts', 'dup_kib_scaled', 'clean', 'restarts', 'max_open_intervals', 'max_buffered_rows',
+          'late_rows', 'late_filled', 'late_replaced', 'late_ignored', 'late_open', 'late_cells'].forEach((k) => (s[k] = s[k] || 0));
         s.too_late += tooLate; return s;
       };
       const tick = (final) => {
@@ -86,7 +87,7 @@
         store.edge = final ? n : Math.max(0, Math.min(...closed));
         this.progress = { rows, bytes, totalBytes: o.totalBytes || null, feedIv: maxIv, edge: store.edge, n, elapsed,
           rowsPerSec: elapsed ? Math.round(rows / elapsed) : 0, buffered: buffered.reduce((a, b) => a + b, 0), workers: K, final: !!final, paused: this.paused };
-        const doc = C.detect(cfg, store, o.maint, { stats: stats(), rows, workers: K, batch: o.batch, elapsed, edge: store.edge, notes: o.notes });
+        const doc = C.detect(cfg, store, o.maint, { stats: stats(), rows, workers: K, batch: o.batch, elapsed, edge: store.edge, notes: o.notes, changeRequest: o.changeRequest });
         this.doc = doc; lastTick = now;
         o.onTick && o.onTick(doc, this.progress);
       };
@@ -134,6 +135,36 @@
         }
         if (this.stopped) { workers.forEach((w) => w.terminate()); if (this.error) throw new Error(this.error); return this.doc; }
         await flushAll();
+        // Change request 1: rows an offline collector held back, sent after the feed as a correction
+        // feed. They bypass R2 (they are > 2 h late); the workers merge them with R1 and rebuild the cells.
+        for (const lf of o.late || []) {
+          let lcols = null, order = null;
+          const lb = Array.from({ length: K }, () => []);
+          const sendLate = async (w) => {
+            while (inFlight[w] >= o.maxInFlight && !this.stopped) await new Promise((r) => waiters.push(r));
+            inFlight[w]++; workers[w].postMessage({ type: 'late', lines: lb[w] }); lb[w] = [];
+          };
+          for await (const chunk of lines(lf.stream, (b) => (bytes += b))) {
+            for (const line of chunk) {
+              if (!lcols) {
+                const h = line.replace(/\r$/, '').split(',').map((x) => x.trim());
+                lcols = {}; h.forEach((x, i) => (lcols[x] = i));
+                const need = ['ingest_seq', 'ts', 'cell_id', 'dl_bytes_total', 'prb_util', 'rrc_conn', 'avail_sec'].filter((c) => !(c in lcols));
+                if (need.length) throw new Error(`${lf.name || 'late file'} is missing columns: ${need.join(', ')}`);
+                const mainOrder = Object.keys(cols).sort((x, y) => cols[x] - cols[y]);
+                if (mainOrder.join() !== h.join()) order = mainOrder.map((c) => (c in lcols ? lcols[c] : -1));
+                continue;
+              }
+              if (!line.trim()) continue;
+              const p = line.replace(/\r$/, '').split(',');
+              const out = order ? order.map((i) => (i < 0 ? '' : p[i])).join(',') : line;
+              const w = C.route(C.siteOf(p[lcols.cell_id] || ''), K);
+              rows++; lb[w].push(out);
+              if (lb[w].length >= o.batch) await sendLate(w);
+            }
+          }
+          for (let w = 0; w < K; w++) if (lb[w].length) await sendLate(w);
+        }
         workers.forEach((wk) => wk.postMessage({ type: 'end' }));
         while (doneCount < K) await new Promise((r) => waiters.push(r));
         workers.forEach((w) => w.terminate());

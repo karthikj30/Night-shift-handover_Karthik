@@ -2,6 +2,9 @@
 the Vercel deploy). Every API document is pre-rendered as JSON and still
 carries "handover_ref". vercel.json rewrites /api/<name> -> /api/<name>.json.
 
+Two runs are exported: the original rules under /api/..., and the run after
+the change request (kpi_late.csv + 3 down intervals) under /api/change/....
+
     python3 tools/export_static.py [--workers 4]
 """
 import argparse
@@ -13,7 +16,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from pipeline import run as pipeline_run  # noqa: E402
-from server import api_get, with_ref  # noqa: E402
+from server import CHANGE, OUT, State, api_route, with_ref  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--workers", type=int, default=4)
@@ -21,17 +24,15 @@ ap.add_argument("--out", default=os.path.join(ROOT, "public"))
 a = ap.parse_args()
 
 pipeline_run.main(["--workers", str(a.workers)])
-with open(os.path.join(ROOT, "out", "results.json")) as f:
-    doc = json.load(f)
-with open(os.path.join(ROOT, "out", "cell_series.json")) as f:
-    series = json.load(f)["cells"]
+pipeline_run.main(["--workers", str(a.workers), "--change-request"])
+base, change = State.read(OUT), State.read(CHANGE)
 
 shutil.rmtree(a.out, ignore_errors=True)
 shutil.copytree(os.path.join(ROOT, "console"), a.out)
-os.makedirs(os.path.join(a.out, "api", "cell"))
-# bundled feed + config, so the deployed console can replay the feed live in the browser
-os.makedirs(os.path.join(a.out, "data"))
-for n in ("kpi_5min.csv", "cells.csv", "maintenance.csv"):
+for sub in ("api/cell", "api/change/cell", "data"):
+    os.makedirs(os.path.join(a.out, sub))
+# bundled feeds + config, so the deployed console can replay them live in the browser
+for n in ("kpi_5min.csv", "kpi_late.csv", "cells.csv", "maintenance.csv"):
     shutil.copy(os.path.join(ROOT, "data", n), os.path.join(a.out, "data", n))
 shutil.copy(os.path.join(ROOT, "config.json"), os.path.join(a.out, "config.json"))
 
@@ -41,13 +42,17 @@ def write(path, obj):
         json.dump(with_ref(obj), f, separators=(",", ":"))
 
 
-for name in ("results", "summary", "answers", "incidents", "maintenance", "sleeping", "timeline",
-             "traffic", "quality", "cells", "handover", "progress", "health"):
-    code, obj = api_get(doc, series, f"/api/{name}")
-    assert code == 200, name
-    if name == "health":
-        obj["mode"] = "static"
-    write(f"/api/{name}", obj)
-for c in doc["timeline"]["cells"]:
-    write(f"/api/cell/{c}", api_get(doc, series, f"/api/cell/{c}")[1])
-print(f"static site -> {a.out} ({len(doc['timeline']['cells'])} cell documents)")
+NAMES = ("results", "summary", "answers", "incidents", "maintenance", "sleeping", "timeline",
+         "traffic", "quality", "cells", "handover", "progress", "health")
+for prefix in ("/api", "/api/change"):
+    doc = base[0] if prefix == "/api" else change[0]
+    for name in NAMES:
+        code, obj = api_route(base, change, f"{prefix}/{name}")
+        assert code == 200, (prefix, name)
+        if name == "health":
+            obj["mode"] = "static"
+        write(f"{prefix}/{name}", obj)
+    for c in doc["timeline"]["cells"]:
+        write(f"{prefix}/cell/{c}", api_route(base, change, f"{prefix}/cell/{c}")[1])
+write("/api/change", api_route(base, change, "/api/change")[1])
+print(f"static site -> {a.out} ({len(base[0]['timeline']['cells'])} cell documents per run)")

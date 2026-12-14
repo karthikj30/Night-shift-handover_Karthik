@@ -24,7 +24,7 @@ from .detect import (HANDOVER_REF, night_of, build_status_matrix, find_incidents
 from .worker import worker_main
 
 
-def stream(path, cfg, cells, workers, batch_size, rate, progress_path=None):
+def stream(path, cfg, cells, workers, batch_size, rate, progress_path=None, late_paths=()):
     vendors = {c: m["vendor"] for c, m in cells.items()}
     to_iv = IntervalIndex(cfg)
     late_iv = cfg["late_tolerance_min"] // cfg["interval_min"]
@@ -92,6 +92,39 @@ def stream(path, cfg, cells, workers, batch_size, rate, progress_path=None):
         for w in range(workers):
             if batches[w]:
                 inqs[w].put((max_iv - late_iv, batches[w]))
+        # Change request 1: the offline collector's held rows. They are more than 2 h late, so
+        # they cannot ride the normal feed (R2 would drop them); they go to the same workers as a
+        # correction feed, still one line at a time, and R1 decides against what is already kept.
+        late_rows = 0
+        for lp in late_paths:
+            with open(lp, newline="") as lf:
+                lhead = lf.readline().rstrip("\r\n").split(",")
+                if [c for c in need if c not in lhead]:
+                    raise SystemExit(f"{lp} is missing columns: {[c for c in need if c not in lhead]}")
+                order = None if lhead == header else [lhead.index(c) if c in lhead else None for c in header]
+                lc_cell = lhead.index("cell_id")
+                lb = [[] for _ in range(workers)]
+                for line in lf:
+                    if not line.strip():
+                        continue
+                    p = line.rstrip("\r\n").split(",")
+                    cid = p[lc_cell]
+                    site = cid[: cid.rfind("-")]
+                    w = route.get(site)
+                    if w is None:
+                        w = route[site] = zlib.crc32(site.encode()) % workers
+                    if order is not None:
+                        line = ",".join("" if i is None else p[i] for i in order) + "\n"
+                    lb[w].append(line)
+                    late_rows += 1
+                    if len(lb[w]) >= batch_size:
+                        inqs[w].put(("late", lb[w]))
+                        lb[w] = []
+                for w in range(workers):
+                    if lb[w]:
+                        inqs[w].put(("late", lb[w]))
+        rows += late_rows
+        for w in range(workers):
             inqs[w].put(None)
         results = [outq.get() for _ in range(workers)]
         for p in procs:
@@ -119,8 +152,22 @@ def run(args):
     out_dir = args.out
     os.makedirs(out_dir, exist_ok=True)
 
+    for kv in args.set or []:
+        key, _, val = kv.partition("=")
+        try:
+            val = json.loads(val)
+        except ValueError:
+            pass
+        tgt = cfg
+        *path, last = key.split(".")
+        for k in path:
+            tgt = tgt[k]
+        if last not in tgt:
+            raise SystemExit(f"--set {key}: no such config key")
+        tgt[last] = val
+    late_paths = args.late or []
     results, rows, elapsed = stream(args.input, cfg, cells, args.workers, args.batch, args.rate,
-                                    os.path.join(out_dir, "progress.json"))
+                                    os.path.join(out_dir, "progress.json"), late_paths)
     stats, runs, series, vol_iv, prb_sum_iv, prb_cnt_iv, prb_tot = merge_worker_results(results)
     t1 = time.perf_counter()
 
@@ -171,7 +218,7 @@ def run(args):
                    "(KiB instead of bytes). R1 (highest ingest_seq wins) always keeps the byte value here, "
                    "so traffic is not affected, but taking the first copy instead would create fake counter restarts."},
         {"severity": "data",
-         "title": "Late rows stay within the 2 hour promise",
+         "title": "Late rows in the main feed stay within the 2 hour promise",
          "detail": f"{stats['too_late']} rows arrived after their interval was closed (more than "
                    f"{cfg['late_tolerance_min']} min behind the newest row). The pipeline holds at most "
                    f"{stats['max_open_intervals']} open intervals / {stats['max_buffered_rows']} rows in memory."},
@@ -193,6 +240,12 @@ def run(args):
                    "'decommissioned' rather than missing and never raised as an outage."},
     ]
 
+    if stats["late_rows"]:
+        findings.insert(0, {"severity": "change", "title": "Change request: late collector rows accepted",
+                            "detail": f"{stats['late_rows']} rows held by an offline collector arrived after their intervals were closed. "
+                                      f"They bypass R2 and are merged with R1: {stats['late_filled']} filled gaps, "
+                                      f"{stats['late_replaced']} replaced a kept reading, {stats['late_ignored']} lost to a higher "
+                                      f"ingest_seq. {stats['late_cells']} cell(s) were rebuilt from their corrected readings."})
     doc = {
         "handover_ref": HANDOVER_REF,
         "generated_at": iso(datetime.now(timezone.utc)),
@@ -222,6 +275,11 @@ def run(args):
                  "batch_size": args.batch},
         "quality": {"stats": stats, "prb_scales": scales, "findings": findings},
         "config": {k: v for k, v in cfg.items() if not k.startswith("_")},
+        "change_request": {"late_files": [os.path.basename(p) for p in late_paths],
+                           "overrides": args.set or [],
+                           "late_rows": stats["late_rows"], "late_filled": stats["late_filled"],
+                           "late_replaced": stats["late_replaced"], "late_ignored": stats["late_ignored"],
+                           "late_cells": stats["late_cells"], "late_into_open_intervals": stats["late_open"]} if (late_paths or args.set) else None,
         "incidents": incidents,
         "maintenance": mw,
         "blips": blips,
@@ -255,8 +313,19 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--batch", type=int, default=2000, help="lines per message to a worker")
     ap.add_argument("--rate", type=float, default=0, help="throttle to N rows/s to replay as a live feed")
+    ap.add_argument("--late", action="append", metavar="CSV",
+                    help="correction feed of rows held by an offline collector (bypasses R2, R1 still applies); repeatable")
+    ap.add_argument("--set", action="append", metavar="KEY=VALUE",
+                    help="override a config.json value for this run, e.g. min_down_intervals=3 or sleeping.min_run_intervals=8")
+    ap.add_argument("--change-request", action="store_true",
+                    help="apply the change request: --late data/kpi_late.csv --set min_down_intervals=3 --out out/change")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
+    if args.change_request:
+        args.late = (args.late or []) + [os.path.join(d, "kpi_late.csv")]
+        args.set = (args.set or []) + ["min_down_intervals=3"]
+        if args.out == os.path.join(ROOT, "out"):
+            args.out = os.path.join(ROOT, "out", "change")
     if args.workers < 1:
         ap.error("--workers must be >= 1")
     doc = run(args)

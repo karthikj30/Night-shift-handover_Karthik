@@ -5,6 +5,8 @@
   "buildCommand": "python3 tools/export_static.py --workers 4",
   "outputDirectory": "public",
   "rewrites": [
+    { "source": "/api/change/cell/:id", "destination": "/api/change/cell/:id.json" },
+    { "source": "/api/change/:name", "destination": "/api/change/:name.json" },
     { "source": "/api/cell/:id", "destination": "/api/cell/:id.json" },
     { "source": "/api/:name", "destination": "/api/:name.json" }
   ],

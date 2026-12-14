@@ -10,7 +10,7 @@ What broke last night · how much traffic the network carried · which cells loo
 [![Live console](https://img.shields.io/badge/live%20console-night--shift--handover.vercel.app-000?logo=vercel)](https://night-shift-handover.vercel.app)
 ![Python](https://img.shields.io/badge/python-3.9%2B%20·%20stdlib%20only-3776ab?logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-2ea44f)
-![Tests](https://img.shields.io/badge/tests-8%20passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-9%20passing-2ea44f)
 ![handover_ref](https://img.shields.io/badge/handover__ref-NOC--8239-9887ef)
 
 [Answers](#-answers) · [Run it](#-run-it) · [Console](#-the-console) · [Pipeline](#-the-pipeline) · [Rules](#-the-rules-as-implemented) · [Sleeping cells](#-sleeping-cells) · [Dictionary error](#-what-the-dictionary-gets-wrong) · [Change request](#-change-request) · [Rows/s](#-rows-per-second) · [What I cut](#-what-i-cut)
@@ -32,11 +32,11 @@ From this dataset, produced by `python3 -m pipeline.run`:
 | **A3** | Unplanned incidents (R4–R6) | **22** over 48 h, plus 5 planned and 12 one-interval blips |
 | **A4** | Mean PRB, % (R7) | **42.14** (33.51 if CHARLIE is left unscaled; [see the dictionary error](#-what-the-dictionary-gets-wrong)) |
 | **A5** | Sleeping cells | **MH1453-3,MH5288-3,MH6149-1,MH7091-2,MH9970-2** |
-| **A6** | Total traffic after the change, GB | _pending: the change request has not been released yet_ |
-| **A7** | Unplanned incidents after the change | _pending_ |
+| **A6** | Total traffic after the change, GB | **68113.10** ([change request](#-change-request): `kpi_late.csv` added) |
+| **A7** | Unplanned incidents after the change | **18** (3 down intervals; −5 too short, +1 outage the late rows reveal) |
 
 > [!NOTE]
-> **Checked three ways.** A1–A5 come from the Python streaming pipeline. `tools/verify_pandas.py` recomputes A1–A4 independently, loading the whole file into pandas the slow, obvious way. The in-browser engine (`tools/check_browser_engine.js`) reproduces every answer, incident and sleeping cell exactly. All three agree.
+> **Checked three ways.** A1–A7 come from the Python streaming pipeline. `tools/verify_pandas.py` recomputes A1–A4 and A6/A7 independently, loading the whole file into pandas the slow, obvious way. The in-browser engine (`tools/check_browser_engine.js`) reproduces every answer, incident, sleeping cell and status square exactly, before and after the change request. All three agree.
 
 ### What broke last night
 
@@ -66,19 +66,25 @@ python3 -m pipeline.run --workers 4
 ```
 
 ```bash
+python3 -m pipeline.run --workers 4 --change-request
+```
+
+```bash
 python3 server.py
 ```
 
-Then open **http://localhost:8000**. `server.py` runs the pipeline by itself if `out/results.json` is missing (`--rerun` forces a fresh run; `--port` changes the port).
+Then open **http://localhost:8000**. The second command is the change request (A6/A7, written to `out/change/`). `server.py` runs both by itself if their output is missing (`--rerun` forces fresh runs; `--port` changes the port).
 
 | Command | What it does |
 |---|---|
 | `python3 -m pipeline.run --workers 4` | stream `data/kpi_5min.csv` through 4 workers → `out/results.json` |
+| `python3 -m pipeline.run --workers 4 --change-request` | the change request: `kpi_late.csv` as a correction feed + 3 down intervals → `out/change/` (A6/A7) |
+| `python3 -m pipeline.run --late FILE --set KEY=VALUE` | the same pieces by hand: any late file, any `config.json` override |
 | `python3 -m pipeline.run --workers 4 --rate 20000` | replay the file as a live feed at 20k rows/s; follow it on `GET /api/progress` |
 | `python3 -m unittest -v` | one test per rule (R1–R7) plus worker-count invariance |
 | `python3 tools/bench.py --workers 1 4 --runs 5` | rows/s with 1 and 4 workers |
-| `pip install pandas && python3 tools/verify_pandas.py` | independent recomputation of A1–A4 |
-| `node tools/check_browser_engine.js` | checks that the in-browser engine matches the Python output exactly |
+| `pip install pandas && python3 tools/verify_pandas.py [--change-request]` | independent recomputation of A1–A4 (or A6/A7) |
+| `node tools/check_browser_engine.js [--change-request]` | checks that the in-browser engine matches the Python output exactly |
 
 Input paths default to `data/`; override them with `--input --cells --maintenance --config --out`.
 
@@ -95,14 +101,15 @@ One page in plain HTML, CSS and JS. No build step, no framework, no login.
 | Source | What happens |
 |---|---|
 | **📊 Pipeline results** | the document produced by the Python streaming pipeline, the measured one. **↻ Re-run pipeline** runs it again with the current `config.json`. |
-| **● Live replay** | the bundled `kpi_5min.csv` is streamed into the browser **as a live feed** and split across **Web Workers** by site, with the same R1–R7 logic. Each panel updates as intervals close. A red line marks the feed edge on the map, incidents flash into the table, and a toast announces each new outage or sleeping cell. Speed ranges from 1 interval/s (5 min per second) to max; you can pause or stop. |
-| **⬆ Your dataset** | drop your own `kpi_5min.csv` (and optionally `cells.csv` and `maintenance.csv`). Headers are checked, the time window is read from the file, and unknown cells are added with vendor `UNKNOWN`. Everything runs locally: **files never leave the browser**. |
+| **● Live replay** | the bundled `kpi_5min.csv` is streamed into the browser **as a live feed** and split across **Web Workers** by site, with the same R1–R7 logic. Each panel updates as intervals close. A red line marks the feed edge on the map, incidents flash into the table, and a toast announces each new outage or sleeping cell. Speed ranges from 1 interval/s (5 min per second) to max; you can pause or stop. Tick **change request** to replay `kpi_late.csv` after the feed with the 3-interval rule. |
+| **⬆ Your dataset** | drop your own `kpi_5min.csv` (and optionally `cells.csv`, `maintenance.csv` and a late file like `kpi_late.csv`). Headers are checked, the time window is read from the file, and unknown cells are added with vendor `UNKNOWN`. Everything runs locally: **files never leave the browser**. |
 
 <img src="docs/live.png" alt="Live replay: the feed is half-way through 8 Dec, answers are provisional, toasts announce new incidents" width="900">
 
 ### Panels
 
-- **Answers A1–A5** with context. During a live run they are marked *provisional*. After a run with changed rules, each tile shows its **difference from the reference**. **Copy answers** puts them on the clipboard for the submission form.
+- **Answers A1–A7.** A6/A7 sit in their own row with a *What changed* list: each incident added or removed and why. **Original rules ⇄ After change request** at the top switches every panel between the two Python runs.
+- **A1–A5** come with context. During a live run they are marked *provisional*. After a run with changed rules, each tile shows its **difference from the reference**. **Copy answers** puts them on the clipboard for the submission form.
 - **What broke.** Last night vs the night before (click a card to filter), then the incident table: unplanned / planned / all filter, free-text search (`/`), IST ⇄ UTC, duration, cells down, and estimated GB not carried. Click a row to see the incident **cell by cell as 5-minute squares** with the maintenance window drawn in, which is the brief's picture 2. Single-interval blips and maintenance outcomes are listed separately.
 - **Network map.** Every cell × every 5-minute interval, grouped by cluster, coloured up / partial / missing / decommissioned / blip / unplanned / planned / sleeping, with approved windows as dashed boxes. Hover for detail; click to open. Below it, a **time scrubber** (▶ play, ← →) shows every site as a 3-cell tile at that moment.
 - **Traffic.** Network and per-vendor GB, hourly or per 5 min, with incident starts marked. **PRB by vendor** has a toggle that shows CHARLIE *as reported*, so the dictionary error is visible.
@@ -124,7 +131,7 @@ Every JSON document includes **`"handover_ref": "NOC-8239"`**.
 | GET | Returns |
 |---|---|
 | `/api/summary` | window, answers, summary, perf, config |
-| `/api/answers` | A1–A5 |
+| `/api/answers` | A1–A7 (A6/A7 from the change-request run) |
 | `/api/incidents?planned=false&site=MH3207&night=08-09 Dec` | incidents (+ blips) |
 | `/api/maintenance` | windows and what happened in them |
 | `/api/sleeping` | suspects with evidence, near misses, method parameters |
@@ -134,7 +141,8 @@ Every JSON document includes **`"handover_ref": "NOC-8239"`**.
 | `/api/cells`, `/api/cell/<cell_id>` | cell metadata; one cell's full 48 h series |
 | `/api/handover` | handover note (markdown) |
 | `/api/progress`, `/api/health`, `/api/results` | run progress, liveness, everything |
-| **POST** `/api/rerun?workers=4` | re-run the pipeline with the current `config.json` |
+| `/api/change/...` | every endpoint above for the run after the change request, e.g. `/api/change/incidents` |
+| **POST** `/api/rerun?workers=4` | re-run both pipelines with the current `config.json` |
 
 ---
 
@@ -165,7 +173,7 @@ flowchart LR
 | Rule | Implementation | Test |
 |---|---|---|
 | **R1** | Per (cell, interval), keep the row with the highest `ingest_seq`, whatever order the copies arrive in. | `test_r1_…` |
-| **R2** | Interval *t* is closed once a row for *t*+24 has been seen. Later rows for *t* are dropped and counted (`too_late`). | `test_r2_…` |
+| **R2** | Interval *t* is closed once a row for *t*+24 has been seen. Later rows for *t* are dropped and counted (`too_late`).  Change request: rows from a late file bypass this as a correction feed (see below). | `test_r2_…`, `test_change_request_…` |
 | **R3** | Volume = reading − previous clean reading of that cell in time order. If lower, volume = reading (restart). First reading = 0. Missing rows in between don't matter: the next delta covers the gap. 1 GB = 10⁹ bytes. | `test_r3_…` |
 | **R4** | Down only when `avail_sec == 0`. A partial `avail_sec` (1–299) is up. A missing row is "missing", never down. | `test_r4_r5_…` |
 | **R5** | 2+ **consecutive** down intervals. A missing row breaks a run (a grey square is not an outage). Runs on one site that share an interval are merged, transitively. | `test_r5_…` |
@@ -187,6 +195,7 @@ flowchart LR
 | No login screen | none |
 | README: receipt on line 1, how to run, dictionary error, what was cut, rows/s with 1 & 4 workers | this file |
 | Every JSON the API returns has `"handover_ref": "NOC-8239"` | `server.with_ref`, every static file, every browser-built document |
+| Change request: late rows (> 2 h, R1 still applies) + 3 down intervals | correction feed in reader and workers; `--change-request`; A6/A7 |
 | Public repo, commits every 30 min | git history |
 
 </details>
@@ -241,19 +250,59 @@ CHARLIE has the same distribution as the others, divided by 100. The pipeline sc
 
 ## 🔁 Change request
 
-> **Status:** _not yet received. When it arrives I'll record here what changed, the commit, and A6/A7._
+> **The request.** (1) *Late rows:* a collector was offline and has now sent what it held, in `kpi_late.csv`. These rows are more than 2 hours late; some fill gaps, some replace readings (R1 still applies). (2) *New rule:* an incident now needs **3** down intervals in a row, not 2.
 
-Every rule threshold lives in **`config.json`**, so most change requests need no code change. There are two ways to apply one:
+| | Before | After | |
+|---|---|---|---|
+| **A6** total traffic, GB | 68109.28 | **68113.10** | +3.82 |
+| **A7** unplanned incidents | 22 | **18** | −5 too short, +1 revealed |
+| A1 clean readings | 272903 | 272981 | +78 gaps filled |
 
-1. **In the console:** open **⚙ Rules**, change the value, and press **Run with these rules**. The table shows *reference vs this run* for A1–A5 (that is A6 and A7), and **Copy as JSON** gives the exact keys to paste into `config.json`.
-2. **In the pipeline:** edit `config.json`, then run `python3 -m pipeline.run --workers 4` (or press ↻ Re-run pipeline).
+### How it is handled
+
+The late rows break the pipeline's own promise: R2 drops anything more than 2 hours behind, and the workers have already closed those intervals. Loosening R2 for the whole feed would mean holding every interval open forever, so the late file is handled as a **correction feed** instead:
+
+1. **Reader.** `kpi_late.csv` is streamed line by line *after* the main feed and routed to the same worker that owns the site. Batches are tagged `late`, so R2 doesn't drop them.
+2. **Worker.** Each worker keeps the winning `ingest_seq` and counter reading per cell and interval (about 2 MB for the whole network, never raw rows).
+   - A late row for an interval that is **still open** goes through the ordinary R1 merge. The 24 rows for the last 2 hours did this.
+   - A late row for a **closed** interval is held; R1 among late copies is applied as they arrive.
+3. **Rebuild.** At the end, every cell that received held rows is rebuilt from its kept readings plus the late ones, with R1 applied against what was kept (fill a gap, replace a lower `ingest_seq`, or lose to a higher one). The cell's old contribution is taken out of every total. R3 deltas, R4 status, R5 runs and R7 sums are recomputed in time order, so restarts, incidents and traffic all follow the corrected series. 6 cells were rebuilt.
+4. **New rule.** `--set min_down_intervals=3`, a config value since day one; no code change.
+
+**What the late rows changed.**
+
+- **+1 incident: MH3944, whole site, 8 Dec 13:45–14:35 UTC (19:15–20:05 IST), 50 min.** The original feed had a gap there, then all three counters restarted. I had listed that as a "restart with no outage"; the held rows show the site was down the whole time.
+- **−5 incidents:** MH5249, MH1189, MH8249, MH9863 and MH5696 were each down for exactly 2 intervals (10 min), which is now too short.
+- **+3.82 GB:** +3.15 GB on MH3944, whose readings before the restart had been hidden by the gap, and +0.67 GB from 24 cells whose 23:55 reading the collector replaced with a later counter.
+
+**Run it**
+
+```bash
+python3 -m pipeline.run --workers 4 --change-request
+```
+
+That is shorthand for `--late data/kpi_late.csv --set min_down_intervals=3 --out out/change`. Checks:
+
+```bash
+python3 tools/verify_pandas.py --change-request
+```
+
+```bash
+node tools/check_browser_engine.js --change-request
+```
+
+The console shows both runs: **Original rules ⇄ After change request** at the top, A6/A7 tiles with the list of what changed, the **change request** tick box in live replay, a fourth drop zone for a late file in uploads, and **Load the change request** in ⚙ Rules. The unit test `test_change_request_late_rows_fill_gaps_and_replace_by_r1` covers fill, replace, ignore, the revealed outage and the 3-interval rule.
+
+### Other rule changes
+
+Every rule threshold lives in **`config.json`**, so most changes need no code change: edit the file, or pass `--set key=value` for one run, or use **⚙ Rules** in the console (it compares the original, the change-request run and your run side by side, and **Copy as JSON** gives the keys for `config.json`).
 
 | Key | Default | Meaning |
 |---|---|---|
 | `late_tolerance_min` | 120 | R2 lateness promise (watermark) |
 | `bytes_per_gb` | 1e9 | R3 unit (e.g. 1073741824 for GiB) |
 | `down_when_avail_sec_at_most` | 0 | R4 threshold |
-| `min_down_intervals` | 2 | R5 run length |
+| `min_down_intervals` | 2 | R5 run length (3 after the change request) |
 | `missing_row_breaks_run` | true | whether a grey square splits a run |
 | `merge_overlapping_on_site` | true | R5 site merge |
 | `maintenance_tz_offset_min` | 330 | window time zone (IST) |
@@ -262,19 +311,19 @@ Every rule threshold lives in **`config.json`**, so most change requests need no
 | `night_start_hour_local`, `night_end_hour_local` | 18, 6 | what "last night" means |
 | `sleeping.*` | see file | sleeping-cell thresholds |
 
-For example, `min_down_intervals: 3` gives A3 = 17 (−5), the same in the browser and in Python.
-
 ---
 
 ## ⚡ Rows per second
 
-**Python pipeline** (the measured one), from `python3 tools/bench.py`: median of 5 runs, 278,401 rows, 4-vCPU cloud container. The time runs from the first line read until every worker has finished.
+**Python pipeline** (the measured one), from `python3 tools/bench.py`: 278,401 rows on a shared 4-vCPU cloud container. The time runs from the first line read until every worker has finished.
 
-| Workers | Rows / s | Ingest seconds |
+| Workers | First build (median of 5) | With the change-request bookkeeping (two sessions, medians of 5 and 7) |
 |---|---|---|
-| **1** | **303,302** | 0.918 |
-| 2 | 427,355 | 0.651 |
-| **4** | **592,770** | 0.470 |
+| **1** | **303,302** rows/s | **169,480 – 227,475** rows/s |
+| 2 | 427,355 | 302,330 |
+| **4** | **592,770** rows/s | **413,836 – 504,564** rows/s |
+
+This container's speed varies a lot between sessions. The unchanged first build, re-measured alongside the current code, gave 238,817 / 531,569. So most of the drop is the machine, and about 5% is the cost of keeping each reading's `ingest_seq` and counter for the correction feed. The number that holds across sessions is the speed-up: **4 workers ≈ 2.0–2.4× one worker**.
 
 Scaling is sub-linear. With 4 workers on 4 CPUs, the single reader (reading lines, routing, pickling batches) becomes the bottleneck, and the reader plus 4 workers share 4 cores. Detection and output add about 0.7 s.
 
@@ -310,6 +359,6 @@ tools/check_browser_engine.js  browser engine vs Python, field by field
 tools/bench.py           rows/s with 1/2/4 workers
 tools/export_static.py   static build for Vercel
 config.json              every rule threshold
-data/                    kpi_5min.csv, cells.csv, maintenance.csv
+data/                    kpi_5min.csv, kpi_late.csv (change request), cells.csv, maintenance.csv
 docs/                    screenshots
 ```

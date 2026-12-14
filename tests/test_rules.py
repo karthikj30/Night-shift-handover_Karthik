@@ -24,11 +24,17 @@ class Feed:
         self.rows.append(f"{seq or self.seq},{ts(iv)},{cell},{dl},{prb},{rrc},0,5,{avail}")
 
 
-def run_feed(feed, workers=2, maint="", cfg_over=None):
+def run_feed(feed, workers=2, maint="", cfg_over=None, late=None, extra=()):
     d = tempfile.mkdtemp()
     with open(os.path.join(d, "kpi.csv"), "w") as f:
         f.write("ingest_seq,ts,cell_id,dl_bytes_total,prb_util,rrc_conn,drop_calls,call_attempts,avail_sec\n")
         f.write("\n".join(feed.rows) + "\n")
+    args = list(extra)
+    if late is not None:
+        with open(os.path.join(d, "late.csv"), "w") as f:
+            f.write("ingest_seq,ts,cell_id,dl_bytes_total,prb_util,rrc_conn,drop_calls,call_attempts,avail_sec\n")
+            f.write("\n".join(late.rows) + "\n")
+        args += ["--late", os.path.join(d, "late.csv")]
     with open(os.path.join(d, "cells.csv"), "w") as f:
         f.write("cell_id,site_id,cluster,vendor,band_mhz,status,decommissioned_at\n")
         for s, v in (("AA1000", "ALPHA"), ("CC2000", "CHARLIE")):
@@ -44,7 +50,7 @@ def run_feed(feed, workers=2, maint="", cfg_over=None):
         json.dump(cfg, f)
     return run.main(["--input", os.path.join(d, "kpi.csv"), "--cells", os.path.join(d, "cells.csv"),
                      "--maintenance", os.path.join(d, "maint.csv"), "--config", os.path.join(d, "config.json"),
-                     "--out", d, "--workers", str(workers), "--batch", "3", "--quiet"])
+                     "--out", d, "--workers", str(workers), "--batch", "3", "--quiet"] + args)
 
 
 class Rules(unittest.TestCase):
@@ -76,6 +82,35 @@ class Rules(unittest.TestCase):
         doc = run_feed(f)
         self.assertEqual(doc["quality"]["stats"]["too_late"], 1)
         self.assertEqual(doc["answers"]["A1_clean_readings"], 2)
+
+    def test_change_request_late_rows_fill_gaps_and_replace_by_r1(self):
+        f = Feed()
+        f.add(0, "AA1000-1", 1_000_000_000, seq=10)
+        f.add(1, "AA1000-1", 2_000_000_000, seq=11)
+        # ivs 2-4 never arrive in the normal feed (collector offline)
+        f.add(5, "AA1000-1", 500_000_000, seq=15)      # looks like a restart with no outage
+        f.add(6, "AA1000-1", 700_000_000, seq=16)
+        for iv in range(7, 40):                        # feed moves on > 2 h, ivs 0-6 are closed
+            f.add(iv, "AA1000-2", iv, seq=100 + iv)
+        late = Feed()
+        late.add(2, "AA1000-1", 2_100_000_000, seq=900)           # fills a gap (up)
+        late.add(3, "AA1000-1", 2_100_000_000, avail=0, seq=901)  # down
+        late.add(4, "AA1000-1", 2_100_000_000, avail=0, seq=902)  # down
+        late.add(6, "AA1000-1", 800_000_000, seq=903)             # replaces iv 6 (higher seq)
+        late.add(1, "AA1000-1", 1, seq=5)                          # older copy: R1 ignores it
+        base = run_feed(f)
+        doc = run_feed(f, late=late)
+        cr = doc["change_request"]
+        self.assertEqual(base["quality"]["stats"]["too_late"], 0)
+        self.assertEqual((cr["late_rows"], cr["late_filled"], cr["late_replaced"], cr["late_ignored"]), (5, 3, 1, 1))
+        self.assertEqual(doc["answers"]["A1_clean_readings"], base["answers"]["A1_clean_readings"] + 3)
+        # AA1000-1: 0, +1 GB, +0.1, 0, 0, restart 0.5, +0.3  -> 1.9 GB (was 1 + 0.5 + 0.2 = 1.7)
+        self.assertAlmostEqual(base["summary"]["traffic_by_vendor_gb"]["ALPHA"] + 0.2, doc["summary"]["traffic_by_vendor_gb"]["ALPHA"], places=6)
+        self.assertEqual(base["answers"]["A3_unplanned_incidents"], 0)
+        self.assertEqual(doc["answers"]["A3_unplanned_incidents"], 1)     # the outage the collector held back
+        self.assertEqual(run_feed(f, late=late, extra=["--set", "min_down_intervals=3"])["answers"]["A3_unplanned_incidents"], 0)
+        # same result whatever the worker count
+        self.assertEqual(run_feed(f, late=late, workers=1)["answers"], run_feed(f, late=late, workers=3)["answers"])
 
     def test_r4_r5_single_blip_and_missing_rows(self):
         f = Feed()

@@ -23,30 +23,39 @@ from pipeline import run as pipeline_run  # noqa: E402
 
 OUT = os.path.join(ROOT, "out")
 CONSOLE = os.path.join(ROOT, "console")
-DATA_FILES = ("kpi_5min.csv", "cells.csv", "maintenance.csv")
+DATA_FILES = ("kpi_5min.csv", "kpi_late.csv", "cells.csv", "maintenance.csv")
+CHANGE = os.path.join(OUT, "change")   # the run after the change request (pipeline.run --change-request)
 
 
 class State:
     lock = threading.Lock()
     doc = None
     series = None
+    change = None          # (doc, series) after the change request, if it has been run
     running = False
     error = None
 
+    @staticmethod
+    def read(out):
+        with open(os.path.join(out, "results.json")) as f:
+            doc = json.load(f)
+        with open(os.path.join(out, "cell_series.json")) as f:
+            series = json.load(f)["cells"]
+        return doc, series
+
     @classmethod
     def load(cls):
-        with open(os.path.join(OUT, "results.json")) as f:
-            doc = json.load(f)
-        with open(os.path.join(OUT, "cell_series.json")) as f:
-            series = json.load(f)["cells"]
+        doc, series = cls.read(OUT)
+        change = cls.read(CHANGE) if os.path.exists(os.path.join(CHANGE, "results.json")) else None
         with cls.lock:
-            cls.doc, cls.series = doc, series
+            cls.doc, cls.series, cls.change = doc, series, change
 
     @classmethod
     def rerun(cls, workers=4):
         cls.running, cls.error = True, None
         try:
             pipeline_run.main(["--workers", str(workers), "--quiet"])
+            pipeline_run.main(["--workers", str(workers), "--quiet", "--change-request"])
             cls.load()
         except BaseException as e:  # noqa: BLE001 - report anything to the console
             cls.error = repr(e)
@@ -59,6 +68,35 @@ def with_ref(obj):
     out.update(obj)
     out["handover_ref"] = HANDOVER_REF
     return out
+
+
+def seven_answers(d, change):
+    """A1-A5 from the original run, A6/A7 from the run after the change request."""
+    a = dict(d["answers"])
+    if change is not None:
+        a["A6_total_traffic_gb"] = change["answers"]["A2_total_traffic_gb"]
+        a["A7_unplanned_incidents"] = change["answers"]["A3_unplanned_incidents"]
+    return a
+
+
+def api_route(base, change, p, q=None):
+    """/api/...        the original rules
+       /api/change/... the same endpoints after the change request (late rows + 3 intervals)"""
+    if p.startswith("/api/change/") or p == "/api/change":
+        if change is None:
+            return 404, {"error": "change-request run not available: python3 -m pipeline.run --change-request"}
+        sub = "/api/" + p[len("/api/change/"):] if p != "/api/change" else "/api/answers"
+        code, obj = api_get(change[0], change[1], sub, q)
+        if sub == "/api/answers":
+            obj = {"answers": change[0]["answers"], "change_request": change[0].get("change_request")}
+        return code, obj
+    code, obj = api_get(base[0], base[1], p, q)
+    if p == "/api/answers":
+        obj = {"answers": seven_answers(base[0], change[0] if change else None),
+               "change_request": change[0].get("change_request") if change else None}
+    if p == "/api/summary":
+        obj = dict(obj, answers=seven_answers(base[0], change[0] if change else None))
+    return code, obj
 
 
 def api_get(d, series, p, q=None):
@@ -157,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
         d = State.doc
         if d is None:
             return self.send_json({"error": "no results yet", "running": State.running}, 503)
-        code, obj = api_get(d, State.series, p, q)
+        code, obj = api_route((d, State.series), State.change, p, q)
         if p == "/api/health" or p == "/api/progress":
             obj["running"] = State.running
         return self.send_json(obj, code)
@@ -198,7 +236,7 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--rerun", action="store_true", help="always run the pipeline at start-up")
     a = ap.parse_args()
-    if a.rerun or not os.path.exists(os.path.join(OUT, "results.json")):
+    if a.rerun or not os.path.exists(os.path.join(OUT, "results.json")) or not os.path.exists(os.path.join(CHANGE, "results.json")):
         print("running pipeline ...")
         State.rerun(a.workers)
         if State.error:

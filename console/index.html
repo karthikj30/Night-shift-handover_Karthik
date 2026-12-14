@@ -49,6 +49,10 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
   </div>
 
   <div class="srcctl" id="ctlResults">
+    <div class="seg small" id="runSeg" role="tablist" aria-label="Which run">
+      <button class="on" data-run="base" title="The original rules, kpi_5min.csv only">Original rules</button>
+      <button data-run="change" title="Change request: kpi_late.csv added, an incident needs 3 down intervals">After change request</button>
+    </div>
     <span class="muted" id="resultsInfo"></span>
     <button class="btn" id="rerun" title="Re-run the Python pipeline with config.json">↻ Re-run pipeline</button>
   </div>
@@ -64,6 +68,7 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
       </select>
     </label>
     <label>Workers <select id="workers"><option>1</option><option>2</option><option selected>4</option><option>8</option></select></label>
+    <label class="check" title="Change request: replay kpi_late.csv after the feed and require 3 down intervals"><input type="checkbox" id="liveCR"> change request</label>
     <button class="btn primary" id="liveStart">▶ Start</button>
     <button class="btn" id="livePause" disabled>❚❚ Pause</button>
     <button class="btn" id="liveStop" disabled>■ Stop</button>
@@ -87,10 +92,17 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
       <h2>Answers</h2>
       <div class="filters">
         <span class="muted small" id="engineNote"></span>
-        <button class="chip" id="copyAnswers" title="Copy A1–A5 for the submission form">⧉ Copy answers</button>
+        <button class="chip" id="copyAnswers" title="Copy A1–A7 for the submission form">⧉ Copy answers</button>
       </div>
     </div>
     <div class="answers" id="answers"></div>
+    <div class="cr" id="crRow" hidden>
+      <div class="cr-head"><h3>After the change request</h3><span class="muted small" id="crWhat"></span></div>
+      <div class="cr-grid">
+        <div class="answers two" id="answers2"></div>
+        <div class="cr-why" id="crWhy"></div>
+      </div>
+    </div>
   </section>
 
   <section class="panel" id="broke">
@@ -104,7 +116,7 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
         <input id="incSearch" type="search" placeholder="Filter site, cell, vendor…  ( / )">
       </div>
     </div>
-    <p class="hint">2+ consecutive intervals with <code>avail_sec = 0</code> on a cell; overlapping runs on one site are one incident; planned when fully inside the site's approved window. Click a row for the cell-by-cell picture.</p>
+    <p class="hint"><b id="minRunText">2+</b> consecutive intervals with <code>avail_sec = 0</code> on a cell; overlapping runs on one site are one incident; planned when fully inside the site's approved window. Click a row for the cell-by-cell picture.</p>
     <div class="nights" id="nights"></div>
     <div class="tablewrap"><table id="incTable"></table></div>
     <details class="sub-details"><summary id="blipSummary">Single-interval blips</summary><div id="blips" class="blips"></div></details>
@@ -187,6 +199,10 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
 <aside id="rules" class="drawer" aria-hidden="true" aria-label="Rules">
   <div class="drawer-head"><h2>⚙ Rules &amp; change request</h2><button class="iconbtn" data-close="rules" aria-label="Close">✕</button></div>
   <p class="hint">Every rule the pipeline applies, from <code>config.json</code>. Change any of them and run the feed again in your browser; the table compares the new answers with the Python reference run (that is your A6 / A7 after a change request). To make a change permanent, put the same values in <code>config.json</code> and re-run the Python pipeline.</p>
+  <div class="cr-box">
+    <label class="check"><input type="checkbox" id="rulesLate"> Include the late collector rows (<code>data/kpi_late.csv</code>, or the late file you uploaded)</label>
+    <button class="btn" id="rulesCR" title="Late rows on, 3 down intervals">Load the change request</button>
+  </div>
   <form id="rulesForm" class="rules"></form>
   <div class="rules-actions">
     <button class="btn primary" id="rulesRun">▶ Run with these rules</button>
@@ -208,6 +224,8 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
         <b>cells.csv</b><span class="opt">optional</span><small>cell_id, site_id, cluster, vendor, band_mhz, status, decommissioned_at</small><em>bundled file if empty</em></label>
       <label class="drop" data-kind="maint"><input type="file" accept=".csv,text/csv" hidden>
         <b>maintenance.csv</b><span class="opt">optional</span><small>ticket, site_id, activity, start_ist, end_ist</small><em>bundled file if empty</em></label>
+      <label class="drop" data-kind="late"><input type="file" accept=".csv,text/csv" hidden>
+        <b>kpi_late.csv</b><span class="opt">optional · change request</span><small>rows an offline collector held back (&gt; 2 h late); merged after the feed with R1</small><em>none if empty</em></label>
     </div>
     <div class="up-opts">
       <label>Replay <select id="upSpeed"><option value="0" selected>Max speed</option><option value="6">6 intervals / s</option><option value="24">24 intervals / s</option></select></label>

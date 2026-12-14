@@ -10,6 +10,12 @@ self.onmessage = (e) => {
     self.postMessage({ type: 'ack', delta: d, closedUpto: part.closedUpto, buffered: part.buffered, stats: part.stats }, [d.buffer]);
     return;
   }
+  if (m.type === 'late') {
+    part.ingestLate(m.lines);
+    const d = part.drain();
+    self.postMessage({ type: 'ack', delta: d, closedUpto: part.closedUpto, buffered: part.buffered, stats: part.stats }, [d.buffer]);
+    return;
+  }
   if (m.type === 'end') {
     part.finish();
     const d = part.drain();

@@ -50,7 +50,7 @@ readThemeColors();
 const S = {
   d: null, ref: null, engine: 'server', mode: 'results', staticDeploy: false,
   tz: 'ist', incFilter: 'unplanned', incSearch: '', night: 'any', onlyProblems: true, iv: 0, playing: null, res: 12, rawPrb: false, selInc: null,
-  run: null, running: false, upload: {}, rules: {}, seenInc: new Set(), seenSleep: new Set(), freshInc: new Set(), tilesKey: '', sleepKey: '',
+  run: null, running: false, upload: {}, rules: {}, change: null, view: 'base', apiPrefix: '/api', rulesLate: false, seenInc: new Set(), seenSleep: new Set(), freshInc: new Set(), tilesKey: '', sleepKey: '',
 };
 
 /* ---------- time ---------- */
@@ -91,7 +91,7 @@ function setDoc(doc, engine, full = true) {
 /* ---------- render ---------- */
 function renderAll(full = true) {
   const d = S.d;
-  const src = S.engine === 'server' ? 'Python pipeline' : (S.mode === 'upload' ? 'your dataset · in-browser engine' : 'live replay · in-browser engine');
+  const src = S.engine === 'server' ? (S.view === 'change' ? 'Python pipeline · after the change request' : 'Python pipeline') : (S.mode === 'upload' ? 'your dataset · in-browser engine' : 'live replay · in-browser engine');
   $('#sub').textContent = `${d.summary.cells} cells · ${d.summary.sites} sites · ${fmtIso(d.window.start_utc)} → ${fmtIso(d.window.end_utc)} ${tzName()} · ${src}`;
   renderAnswers();
   renderNights();
@@ -110,7 +110,10 @@ function renderAll(full = true) {
 }
 
 function renderAnswers() {
-  const a = S.d.answers, s = S.d.summary, ref = S.ref && S.engine === 'browser' && !S.d.live ? S.ref.answers : null;
+  const a = S.d.answers, s = S.d.summary;
+  const sameAsCR = S.change && S.d.change_request && (S.d.change_request.late_files || []).length && S.d.config.min_down_intervals === S.change.config.min_down_intervals;
+  const refDoc = sameAsCR ? S.change : S.ref;
+  const ref = refDoc && S.engine === 'browser' && !S.d.live ? refDoc.answers : null;
   const delta = (k, fmtv) => {
     if (!ref || ref[k] === a[k]) return '';
     if (typeof a[k] === 'number') { const dl = a[k] - ref[k]; return `<span class="delta" title="vs Python reference ${ref[k]}">${dl > 0 ? '+' : ''}${fmtv(dl)}</span>`; }
@@ -128,7 +131,39 @@ function renderAnswers() {
   $('#answers').innerHTML = tiles.map(([k, t, v, d, c]) => `
     <div class="tile" style="--c:${c}"><div class="k"><span>${esc(t)}</span><b>${k}</b></div>
     <div class="v">${v}</div><div class="d">${esc(d)}</div></div>`).join('');
-  $('#engineNote').textContent = S.d.live ? 'provisional — feed still arriving' : (S.engine === 'server' ? 'from the Python pipeline' : 'from the in-browser engine');
+  $('#engineNote').textContent = S.d.live ? 'provisional — feed still arriving'
+    : (S.engine === 'server' ? (S.view === 'change' ? 'Python pipeline · after the change request' : 'from the Python pipeline')
+      : (S.d.change_request ? 'in-browser engine · change request applied' : 'from the in-browser engine'));
+  renderChange();
+}
+
+/* A6 / A7: the Python run after the change request, next to the original answers. */
+function renderChange() {
+  const box = $('#crRow');
+  if (!S.change || !S.ref) { box.hidden = true; return; }
+  box.hidden = false;
+  const o = S.ref.answers, c = S.change.answers, cr = S.change.change_request || {};
+  const dTraffic = c.A2_total_traffic_gb - o.A2_total_traffic_gb, dInc = c.A3_unplanned_incidents - o.A3_unplanned_incidents;
+  const sign = (x, d = 0) => (x > 0 ? '+' : x < 0 ? '−' : '±') + fmtN(Math.abs(x), d);
+  $('#answers2').innerHTML = [
+    ['A6', 'Total traffic after the change', fmtN(c.A2_total_traffic_gb, 2) + ' <small style="font-size:14px;color:var(--ink-2)">GB</small>', `${sign(dTraffic, 2)} GB vs A2`, 'var(--charlie)'],
+    ['A7', 'Unplanned incidents after the change', c.A3_unplanned_incidents, `${sign(dInc)} vs A3 · ${S.change.summary.incidents_planned} planned`, 'var(--critical)'],
+  ].map(([k, t, v, d, col]) => `<div class="tile" style="--c:${col}"><div class="k"><span>${esc(t)}</span><b>${k}</b></div><div class="v">${v}</div><div class="d">${esc(d)}</div></div>`).join('');
+  $('#crWhat').textContent = `${(cr.late_files || []).join(', ') || 'no late file'} · ${(cr.overrides || []).join(', ') || 'rules unchanged'}`;
+  const key = (i) => i.site_id + ':' + i.start_iv;
+  const before = new Map(S.ref.incidents.filter((i) => !i.planned).map((i) => [key(i), i]));
+  const after = new Map(S.change.incidents.filter((i) => !i.planned).map((i) => [key(i), i]));
+  const added = [...after.values()].filter((i) => !before.has(key(i)));
+  const gone = [...before.values()].filter((i) => !after.has(key(i)));
+  const minRun = S.change.config.min_down_intervals;
+  const desc = (i) => `<span class="mono">${esc(i.site_id)}</span> ${i.whole_site ? 'whole site' : (i.cells.length > 1 ? 'cells ' : 'cell ') + i.cells.map((x) => x.split('-').pop()).join(', ')} · ${fmtIso(i.start_utc)} ${tzName()} · ${i.duration_min} min`;
+  $('#crWhy').innerHTML = `<b>What changed</b><ul>
+    <li><b>${cr.late_rows ?? 0}</b> late collector rows accepted (more than 2 h late, so R2 would drop them): <b>${cr.late_filled ?? 0}</b> filled gaps, <b>${cr.late_replaced ?? 0}</b> replaced a reading by R1, <b>${cr.late_ignored ?? 0}</b> lost to a higher <code>ingest_seq</code>; ${cr.late_cells ?? 0} cells rebuilt.</li>
+    <li>An incident now needs <b>${minRun}</b> down intervals in a row (was ${S.ref.config.min_down_intervals}).</li>
+    ${added.map((i) => `<li><span class="plus">+1</span> ${desc(i)}: an outage the offline collector had held back</li>`).join('')}
+    ${gone.map((i) => `<li><span class="minus">−1</span> ${desc(i)}: ${i.duration_min / S.d.window.interval_min < minRun ? 'too short under the new rule' : 'no longer an incident'}</li>`).join('')}
+    <li>Traffic <b>${sign(dTraffic, 2)} GB</b>: the filled gaps expose counter growth that a restart inside a gap had hidden, and replaced readings carry the collector's later counters.</li>
+  </ul>`;
 }
 
 /* ---------- incidents ---------- */
@@ -141,6 +176,7 @@ function typeBadge(i) {
 const vend = (v) => `<span class="vend"><i style="background:${vcolor(v)}"></i>${esc(v)}</span>`;
 
 function renderNights() {
+  $('#minRunText').textContent = `${S.d.config.min_down_intervals}+`;
   const s = S.d.summary, nights = s.nights || [], cfg = S.d.config;
   if (S.night !== 'any' && !nights.includes(S.night)) S.night = 'any';
   $('#nightSel').innerHTML = `<option value="any">Any time</option>` + nights.slice().reverse().map((n) =>
@@ -505,7 +541,7 @@ function openIncident(id) {
   $$('#drawerBody button[data-cell]').forEach((bt) => bt.addEventListener('click', () => openCell(bt.dataset.cell)));
 }
 async function openCell(c) {
-  const j = S.engine === 'browser' && S.run ? NSCore.cellDetail(S.d, S.run.store, c) : await api('/api/cell/' + encodeURIComponent(c)).catch(() => null);
+  const j = S.engine === 'browser' && S.run ? NSCore.cellDetail(S.d, S.run.store, c) : await api(S.apiPrefix + '/cell/' + encodeURIComponent(c)).catch(() => null);
   if (!j) return;
   const m = j.cell, sr = j.series, n = nIv();
   const counts = {}; [...j.status].forEach((ch) => (counts[ch] = (counts[ch] || 0) + 1));
@@ -559,13 +595,23 @@ function closePanel(id) {
   else $('#' + id).hidden = true;
 }
 
+/* ---------- which Python run: original rules or after the change request ---------- */
+function setView(v) {
+  if (v === 'change' && !S.change) return;
+  S.view = v; S.apiPrefix = v === 'change' ? '/api/change' : '/api';
+  $$('#runSeg button').forEach((b) => b.classList.toggle('on', b.dataset.run === v));
+  if (S.mode !== 'results') { setMode('results'); return; }
+  S.selInc = null; setDoc(v === 'change' ? S.change : S.ref, 'server'); setState('idle');
+  toast(v === 'change' ? 'After the change request' : 'Original rules', v === 'change' ? 'kpi_late.csv added · an incident needs 3 down intervals' : 'kpi_5min.csv · an incident needs 2 down intervals');
+}
+
 /* ---------- data sources ---------- */
 function setMode(mode) {
   if (S.running) { toast('A run is in progress', 'Stop it first, then switch source.', css('--warning')); return; }
   S.mode = mode;
   $$('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
   $('#ctlResults').hidden = mode !== 'results'; $('#ctlLive').hidden = mode !== 'live'; $('#ctlUpload').hidden = mode !== 'upload';
-  if (mode === 'results' && S.ref) { S.onlyProblems = true; $('#onlyProblems').classList.add('on'); $('#allCells').classList.remove('on'); setDoc(S.ref, 'server'); setState('idle'); }
+  if (mode === 'results' && S.ref) { S.onlyProblems = true; $('#onlyProblems').classList.add('on'); $('#allCells').classList.remove('on'); setDoc(S.view === 'change' && S.change ? S.change : S.ref, 'server'); setState('idle'); }
   if (mode !== 'results') setState('idle');
   if (mode === 'upload') openPanel('upload');
 }
@@ -584,12 +630,12 @@ function cellList(map) {
 function deepMerge(a, b) { for (const [k, v] of Object.entries(b || {})) { if (v && typeof v === 'object' && !Array.isArray(v)) a[k] = deepMerge(a[k] || {}, v); else a[k] = v; } return a; }
 function effectiveCfg() { return deepMerge(structuredClone(S.ref ? S.ref.config : S.defaultCfg), S.rules); }
 
-async function runFeed({ stream, totalBytes, cfg, cells, maintText, ivPerSec, workers, notes, label }) {
+async function runFeed({ stream, totalBytes, cfg, cells, maintText, ivPerSec, workers, notes, label, late, changeRequest }) {
   const maint = NSCore.loadMaintenance(maintText, cfg);
   S.seenInc = new Set(); S.seenSleep = new Set(); S.freshInc = new Set(); S.selInc = null;
   S.onlyProblems = false; $('#allCells').classList.add('on'); $('#onlyProblems').classList.remove('on');
   $('#follow').checked = ivPerSec > 0;
-  S.run = new NSRunner.Run({ stream, totalBytes, cfg, cells, maint, workers, ivPerSec, notes, onTick: (doc, prog) => onTick(doc, prog, label) });
+  S.run = new NSRunner.Run({ stream, totalBytes, cfg, cells, maint, workers, ivPerSec, notes, late, changeRequest, onTick: (doc, prog) => onTick(doc, prog, label) });
   S.running = true; setState('live'); liveButtons(true);
   try { return await S.run.start(); }
   catch (e) { setState('error'); toast('Run failed', e.message, css('--critical')); throw e; }
@@ -621,11 +667,21 @@ async function bundled() {
   if (!S.bundle) S.bundle = { cells: await text('data/cells.csv'), maint: await text('data/maintenance.csv') };
   return S.bundle;
 }
-async function startLive(ivPerSec = +$('#speed').value, workers = +$('#workers').value) {
+/* cr: the change request (late rows + 3 down intervals); late: only add the late rows (Rules panel) */
+async function startLive(ivPerSec = +$('#speed').value, workers = +$('#workers').value, { cr = $('#liveCR').checked, late = false } = {}) {
   try {
-    const b = await bundled(), cfg = effectiveCfg();
+    const b = await bundled(), cfg = effectiveCfg(), overrides = [];
+    for (const [k, v] of Object.entries(changedRules())) overrides.push(`${k}=${JSON.stringify(v)}`);
+    if (cr && cfg.min_down_intervals !== 3) { cfg.min_down_intervals = 3; overrides.push('min_down_intervals=3'); }
     const r = await fetch('data/kpi_5min.csv'); if (!r.ok) throw new Error('could not fetch data/kpi_5min.csv');
-    await runFeed({ stream: r.body, totalBytes: +r.headers.get('content-length') || null, cfg, cells: cellList(NSCore.loadCells(b.cells)), maintText: b.maint, ivPerSec, workers, label: 'bundled feed' });
+    let lateStreams = [];
+    if (cr || late) {
+      const lr = await fetch('data/kpi_late.csv'); if (!lr.ok) throw new Error('could not fetch data/kpi_late.csv');
+      lateStreams = [{ stream: lr.body, name: 'kpi_late.csv' }];
+    }
+    const changeRequest = lateStreams.length || overrides.length ? { late_files: lateStreams.map((x) => x.name), overrides } : null;
+    await runFeed({ stream: r.body, totalBytes: +r.headers.get('content-length') || null, cfg, cells: cellList(NSCore.loadCells(b.cells)), maintText: b.maint, ivPerSec, workers,
+      label: lateStreams.length ? 'bundled feed + late rows' : 'bundled feed', late: lateStreams, changeRequest });
   } catch (e) { console.error(e); toast('Live replay failed', e.message, css('--critical')); }
 }
 
@@ -636,7 +692,8 @@ function wireUpload() {
     const take = async (file) => {
       if (!file) return;
       const head = (await file.slice(0, 2048).text()).split(/\r?\n/)[0];
-      const need = { kpi: ['ingest_seq', 'ts', 'cell_id', 'dl_bytes_total', 'prb_util', 'rrc_conn', 'avail_sec'], cells: ['cell_id'], maint: ['ticket', 'site_id', 'start_ist', 'end_ist'] }[kind];
+      const kpiCols = ['ingest_seq', 'ts', 'cell_id', 'dl_bytes_total', 'prb_util', 'rrc_conn', 'avail_sec'];
+      const need = { kpi: kpiCols, late: kpiCols, cells: ['cell_id'], maint: ['ticket', 'site_id', 'start_ist', 'end_ist'] }[kind];
       const cols = head.split(',').map((x) => x.trim()), miss = need.filter((c) => !cols.includes(c));
       z.classList.toggle('ok', !miss.length); z.classList.toggle('bad', !!miss.length);
       z.querySelector('em').textContent = miss.length ? `${file.name}: missing ${miss.join(', ')}` : `✓ ${file.name} · ${file.size > 1e6 ? (file.size / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(file.size / 1e3)) + ' KB'}`;
@@ -679,7 +736,10 @@ async function runUpload() {
     if (S.upload.maint) maintText = await S.upload.maint.text();
     else { maintText = (await bundled()).maint; notes.push(['Maintenance file', 'No maintenance.csv uploaded: used the bundled one.']); }
     $('#uploadInfo').textContent = `${f.name} · ${fmtN(scan.rows)} rows · ${Object.keys(cellsMap).length} cells · ${cfg.num_intervals} intervals`;
-    await runFeed({ stream: f.stream(), totalBytes: f.size, cfg, cells: cellList(cellsMap), maintText, ivPerSec: +$('#upSpeed').value, workers: +$('#upWorkers').value, notes, label: f.name });
+    const late = S.upload.late ? [{ stream: S.upload.late.stream(), name: S.upload.late.name }] : [];
+    const overrides = Object.entries(changedRules()).map(([k, v]) => `${k}=${JSON.stringify(v)}`);
+    const changeRequest = late.length || overrides.length ? { late_files: late.map((x) => x.name), overrides } : null;
+    await runFeed({ stream: f.stream(), totalBytes: f.size, cfg, cells: cellList(cellsMap), maintText, ivPerSec: +$('#upSpeed').value, workers: +$('#upWorkers').value, notes, label: f.name, late, changeRequest });
   } catch (e) { setState('error'); toast('Could not run the file', e.message, css('--critical')); }
 }
 
@@ -716,11 +776,12 @@ function changedRules() {
 }
 function renderRulesCompare() {
   if (!S.ref) { $('#rulesCompare').innerHTML = ''; return; }
-  const a = S.ref.answers, b = S.engine === 'browser' && S.d && !S.d.live ? S.d.answers : null;
-  const rows = Object.keys(a).map((k) => `<tr><td class="mono">${k.slice(0, 2)}</td><td>${k.slice(3).replace(/_/g, ' ')}</td><td class="mono">${esc(a[k])}</td><td class="mono ${b && b[k] !== a[k] ? 'diff' : ''}">${b ? esc(b[k]) : '—'}</td></tr>`).join('');
+  const a = S.ref.answers, c = S.change ? S.change.answers : null, b = S.engine === 'browser' && S.d && !S.d.live ? S.d.answers : null;
+  const rows = Object.keys(a).map((k) => `<tr><td class="mono">${k.slice(0, 2)}</td><td>${k.slice(3).replace(/_/g, ' ')}</td><td class="mono">${esc(a[k])}</td>${c ? `<td class="mono ${c[k] !== a[k] ? 'diff' : ''}">${esc(c[k])}</td>` : ''}<td class="mono ${b && b[k] !== a[k] ? 'diff' : ''}">${b ? esc(b[k]) : '—'}</td></tr>`).join('');
   const ch = changedRules();
-  $('#rulesCompare').innerHTML = `<table><tr><th></th><th>Answer</th><th>Reference (Python)</th><th>This run (browser)</th></tr>${rows}</table>
-    <p class="hint">${Object.keys(ch).length ? 'Changed rules: <code>' + esc(JSON.stringify(ch)) + '</code>' : 'No rule changed from config.json.'}${b ? '' : ' Run the feed to fill the right-hand column.'}</p>`;
+  const runInfo = b && S.d.change_request ? ` This run: ${esc([...(S.d.change_request.late_files || []), ...(S.d.change_request.overrides || [])].join(', '))}.` : '';
+  $('#rulesCompare').innerHTML = `<table><tr><th></th><th>Answer</th><th>Original (Python)</th>${c ? '<th>Change request (Python)</th>' : ''}<th>This run (browser)</th></tr>${rows}</table>
+    <p class="hint">${Object.keys(ch).length ? 'Changed rules: <code>' + esc(JSON.stringify(ch)) + '</code>.' : 'No rule changed from config.json.'}${S.rulesLate ? ' Late collector rows included.' : ''}${runInfo}${b ? '' : ' Run the feed to fill the right-hand column.'}</p>`;
 }
 
 /* ---------- wiring ---------- */
@@ -749,14 +810,21 @@ function wire() {
   $('#rulesBtn').addEventListener('click', () => { renderRules(); openPanel('rules'); });
   $('#helpBtn').addEventListener('click', () => openPanel('help'));
   $('#themeBtn').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'));
-  $('#rulesReset').addEventListener('click', () => { S.rules = {}; localStorage.removeItem('ns-rules'); renderRules(); });
+  $('#rulesReset').addEventListener('click', () => { S.rules = {}; S.rulesLate = false; $('#rulesLate').checked = false; localStorage.setItem('ns-rules', '{}'); localStorage.setItem('ns-rules-late', ''); renderRules(); });
   $('#rulesCopy').addEventListener('click', async () => { await navigator.clipboard.writeText(JSON.stringify(changedRules(), null, 2)); toast('Copied', 'Changed keys as JSON, ready for config.json'); });
   $('#rulesRun').addEventListener('click', async () => {
     if (S.mode === 'upload' && S.upload.kpi) return runUpload();
     if (S.mode !== 'live') setMode('live');
-    await startLive(0, +$('#workers').value);
+    await startLive(0, +$('#workers').value, { cr: false, late: S.rulesLate });
   });
-  $('#copyAnswers').addEventListener('click', async () => { const a = S.d.answers; await navigator.clipboard.writeText(`A1 ${a.A1_clean_readings}\nA2 ${a.A2_total_traffic_gb.toFixed(2)}\nA3 ${a.A3_unplanned_incidents}\nA4 ${a.A4_mean_prb_pct.toFixed(2)}\nA5 ${a.A5_sleeping_cells}`); toast('Answers copied', 'A1–A5, ready for the submission form', css('--good')); });
+  $('#rulesLate').addEventListener('change', (e) => { S.rulesLate = e.target.checked; localStorage.setItem('ns-rules-late', S.rulesLate ? '1' : ''); renderRulesCompare(); });
+  $('#rulesCR').addEventListener('click', () => {
+    S.rules = { min_down_intervals: 3 }; S.rulesLate = true; $('#rulesLate').checked = true;
+    localStorage.setItem('ns-rules', JSON.stringify(S.rules)); localStorage.setItem('ns-rules-late', '1'); renderRules();
+    toast('Change request loaded', 'late rows on, 3 down intervals. Press ▶ Run with these rules.');
+  });
+  $('#runSeg').addEventListener('click', (e) => { const b = e.target.closest('button[data-run]'); if (b) setView(b.dataset.run); });
+  $('#copyAnswers').addEventListener('click', async () => { const a = S.d.answers; const o = S.ref ? S.ref.answers : a, c = S.change ? S.change.answers : null; await navigator.clipboard.writeText(`A1 ${o.A1_clean_readings}\nA2 ${o.A2_total_traffic_gb.toFixed(2)}\nA3 ${o.A3_unplanned_incidents}\nA4 ${o.A4_mean_prb_pct.toFixed(2)}\nA5 ${o.A5_sleeping_cells}` + (c ? `\nA6 ${c.A2_total_traffic_gb.toFixed(2)}\nA7 ${c.A3_unplanned_incidents}` : '')); toast('Answers copied', c ? 'A1–A7, ready for the submission form' : 'A1–A5, ready for the submission form', css('--good')); });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { closeDrawer(); closePanel('rules'); closePanel('upload'); closePanel('help'); }
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
@@ -772,7 +840,7 @@ function wire() {
   $('#dlNote').addEventListener('click', () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([S.note || ''], { type: 'text/markdown' })); a.download = `handover-${S.d.handover_ref}.md`; a.click(); });
   $('#rerun').addEventListener('click', async () => {
     const b = $('#rerun'); b.disabled = true; b.textContent = 'Running…';
-    try { const r = await api('/api/rerun?workers=4', { method: 'POST' }); S.ref = await api('/api/results'); setDoc(S.ref, 'server'); setState('idle'); toast('Python pipeline re-run', `${fmtN(r.perf.rows_per_sec)} rows/s with ${r.perf.workers} workers`, css('--good')); }
+    try { const r = await api('/api/rerun?workers=4', { method: 'POST' }); S.ref = await api('/api/results'); S.change = await api('/api/change/results').catch(() => null); setDoc(S.view === 'change' && S.change ? S.change : S.ref, 'server'); setState('idle'); toast('Python pipeline re-run', `${fmtN(r.perf.rows_per_sec)} rows/s with ${r.perf.workers} workers`, css('--good')); }
     catch (err) { toast('Re-run failed', err.message, css('--critical')); }
     b.disabled = false; b.textContent = '↻ Re-run pipeline';
   });
@@ -793,8 +861,11 @@ async function init() {
   setTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark', false);
   syncTop(); new ResizeObserver(syncTop).observe($('header.top')); new ResizeObserver(syncTop).observe($('#sourcebar'));
   try { S.rules = JSON.parse(localStorage.getItem('ns-rules') || '{}') || {}; } catch { S.rules = {}; }
+  S.rulesLate = !!localStorage.getItem('ns-rules-late'); $('#rulesLate').checked = S.rulesLate;
   try {
     S.ref = await api('/api/results');
+    S.change = await api('/api/change/results').catch(() => null);
+    if (!S.change) $('#runSeg').hidden = true;
     const health = await api('/api/health').catch(() => ({}));
     S.staticDeploy = health.mode === 'static';
     if (S.staticDeploy) $('#rerun').hidden = true;
