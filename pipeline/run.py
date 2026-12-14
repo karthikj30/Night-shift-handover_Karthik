@@ -50,6 +50,7 @@ def stream(path, cfg, cells, workers, batch_size, rate, progress_path=None):
         batches = [[] for _ in range(workers)]
         max_iv = -1
         rows = 0
+        too_late = 0
         t0 = time.perf_counter()
         last_prog = t0
         for line in f:
@@ -61,13 +62,20 @@ def stream(path, cfg, cells, workers, batch_size, rate, progress_path=None):
             w = route.get(site)
             if w is None:
                 w = route[site] = zlib.crc32(site.encode()) % workers
+            rows += 1
+            if len(ts) == 20:
+                try:
+                    iv = to_iv(ts)
+                except ValueError:
+                    iv = None
+                if iv is not None:
+                    if iv < max_iv - late_iv:   # R2: later than promised -> drop, exact per row
+                        too_late += 1
+                        continue
+                    if iv > max_iv:
+                        max_iv = iv
             b = batches[w]
             b.append(line)
-            if ts > "" and len(ts) == 20:
-                iv = to_iv(ts)
-                if iv > max_iv:
-                    max_iv = iv
-            rows += 1
             if len(b) >= batch_size:
                 inqs[w].put((max_iv - late_iv, b))
                 batches[w] = []
@@ -91,6 +99,7 @@ def stream(path, cfg, cells, workers, batch_size, rate, progress_path=None):
         elapsed = time.perf_counter() - t0
     if progress_path:
         _progress(progress_path, rows, elapsed, max_iv, cfg, True)
+    results[0]["stats"]["too_late"] += too_late
     return results, rows, elapsed
 
 
