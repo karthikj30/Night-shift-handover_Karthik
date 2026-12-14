@@ -27,7 +27,7 @@ A streaming pipeline and a web console for 48 hours of 5-minute counters from 48
 
 The night before (7–8 Dec) was busier: 9 unplanned and 3 planned. The console shows both nights side by side. The night hours are set in `config.json` (`night_start_hour_local`, `night_end_hour_local`). A3 counts the whole 48 h, as the rules define it.
 
-**Live copy:** the console is deployed on Vercel (link below under "Deploy").
+**Live console:** https://night-shift-handover.vercel.app (read-only copy; API e.g. https://night-shift-handover.vercel.app/api/summary)
 
 `tools/verify_pandas.py` recomputes A1–A4 independently with pandas, loading the whole file the slow, obvious way. All four match.
 
@@ -72,6 +72,8 @@ The last one replays the file as a live feed at 20k rows/s. `out/progress.json` 
 Input paths default to `data/`. Override them with `--input --cells --maintenance --config --out`.
 
 ## Deploy (Vercel)
+
+Live at **https://night-shift-handover.vercel.app**. Every push to `main` redeploys it.
 
 `vercel.json` builds a **read-only static copy**. The build runs `python3 tools/export_static.py`, which runs the same streaming pipeline and then pre-renders every API document into `public/api/*.json`, each still carrying `handover_ref`. Rewrites keep the URLs the same (`/api/summary`, `/api/cell/MH7091-2`, …). Serverless functions can't run a multi-process pipeline, so the deployed copy has no "Re-run pipeline" button and ignores query filters such as `?planned=false`. Run `python3 server.py` locally for the live version.
 
