@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night Shift Handover Console</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">◐</div>
+    <div>
+      <h1>Night Shift Handover</h1>
+      <div class="sub" id="sub">loading…</div>
+    </div>
+  </div>
+  <nav class="jump">
+    <a href="#broke">What broke</a>
+    <a href="#map">Network map</a>
+    <a href="#traffic">Traffic</a>
+    <a href="#sleeping">Sleeping cells</a>
+    <a href="#quality">Data notes</a>
+    <a href="#handover">Handover note</a>
+  </nav>
+  <div class="actions">
+    <span class="ref" id="ref"></span>
+    <label class="tz">Times in
+      <select id="tz"><option value="ist">IST</option><option value="utc">UTC</option></select>
+    </label>
+    <button id="rerun" title="Re-run the streaming pipeline with config.json">Re-run pipeline</button>
+  </div>
+</header>
+
+<main>
+  <section class="answers" id="answers" aria-label="Answers"></section>
+
+  <section class="panel" id="broke">
+    <div class="panel-head">
+      <h2>What broke</h2>
+      <div class="filters" id="incFilters">
+        <button data-f="unplanned" class="chip on">Unplanned</button>
+        <button data-f="planned" class="chip">Planned</button>
+        <button data-f="all" class="chip">All</button>
+        <input id="incSearch" type="search" placeholder="Filter site, cell, vendor…">
+      </div>
+    </div>
+    <p class="hint">2+ consecutive intervals with <code>avail_sec = 0</code> on a cell; overlapping runs on one site are one incident; planned when fully inside the site's approved window (IST). Click a row for the cell-by-cell picture.</p>
+    <div class="tablewrap"><table id="incTable"></table></div>
+    <details class="sub-details"><summary id="blipSummary">Single-interval blips</summary><div id="blips" class="blips"></div></details>
+    <h3>Maintenance windows</h3>
+    <div class="tablewrap"><table id="mwTable"></table></div>
+  </section>
+
+  <section class="panel" id="map">
+    <div class="panel-head">
+      <h2>Network map · all cells over 48 h</h2>
+      <div class="filters">
+        <button class="chip on" id="onlyProblems" aria-pressed="true">Problem cells only</button>
+        <button class="chip" id="allCells" aria-pressed="false">All 480 cells</button>
+      </div>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="heat-wrap">
+      <canvas id="heat" aria-label="Status of every cell for every 5 minute interval"></canvas>
+    </div>
+    <div class="scrub">
+      <button id="play" class="chip" aria-label="Play">▶ Play</button>
+      <input type="range" id="slider" min="0" max="575" value="0" aria-label="Time">
+      <div id="scrubTime" class="mono"></div>
+    </div>
+    <div class="snap">
+      <div class="snapstats" id="snapStats"></div>
+      <div class="tiles" id="tiles" aria-label="Every site at the selected time, grouped by cluster"></div>
+    </div>
+  </section>
+
+  <section class="panel" id="traffic">
+    <div class="panel-head">
+      <h2>Traffic carried</h2>
+      <div class="filters" id="trafficRes">
+        <button class="chip" data-r="1">5 min</button>
+        <button class="chip on" data-r="12">Hourly</button>
+      </div>
+    </div>
+    <div class="legend" id="trafficLegend"></div>
+    <div id="trafficChart" class="chart"></div>
+    <div class="panel-head small">
+      <h3>PRB utilisation by vendor (%)</h3>
+      <label class="toggle"><input type="checkbox" id="rawPrb"> show CHARLIE as reported (0–1)</label>
+    </div>
+    <div id="prbChart" class="chart"></div>
+  </section>
+
+  <section class="panel" id="sleeping">
+    <div class="panel-head"><h2>Sleeping-cell suspects</h2></div>
+    <p class="hint" id="sleepMethod"></p>
+    <div class="cards" id="sleepCards"></div>
+    <details class="sub-details"><summary>Near misses (shorter silent stretches)</summary><div id="near"></div></details>
+  </section>
+
+  <section class="panel" id="quality">
+    <div class="panel-head"><h2>Data notes &amp; pipeline</h2></div>
+    <div class="grid2">
+      <div id="findings"></div>
+      <div id="perf"></div>
+    </div>
+  </section>
+
+  <section class="panel" id="handover">
+    <div class="panel-head">
+      <h2>Handover note</h2>
+      <div class="filters">
+        <button class="chip" id="copyNote">Copy</button>
+        <button class="chip" id="dlNote">Download .md</button>
+      </div>
+    </div>
+    <pre id="note" class="note"></pre>
+  </section>
+</main>
+
+<aside id="drawer" class="drawer" aria-hidden="true">
+  <div class="drawer-head"><h2 id="drawerTitle"></h2><button id="drawerClose" aria-label="Close">✕</button></div>
+  <div id="drawerBody"></div>
+</aside>
+<div id="tip" class="tip" role="tooltip"></div>
+<script src="app.js"></script>
+</body>
+</html>

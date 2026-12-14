@@ -1,0 +1,192 @@
+"""Console + JSON API. Standard library only.
+
+    python server.py            # runs the pipeline first if out/results.json is missing
+    open http://localhost:8000
+
+Every JSON document returned carries "handover_ref": "NOC-8239".
+"""
+import argparse
+import json
+import mimetypes
+import os
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+from pipeline.detect import HANDOVER_REF  # noqa: E402
+from pipeline.handover import handover_markdown  # noqa: E402
+from pipeline import run as pipeline_run  # noqa: E402
+
+OUT = os.path.join(ROOT, "out")
+CONSOLE = os.path.join(ROOT, "console")
+
+
+class State:
+    lock = threading.Lock()
+    doc = None
+    series = None
+    running = False
+    error = None
+
+    @classmethod
+    def load(cls):
+        with open(os.path.join(OUT, "results.json")) as f:
+            doc = json.load(f)
+        with open(os.path.join(OUT, "cell_series.json")) as f:
+            series = json.load(f)["cells"]
+        with cls.lock:
+            cls.doc, cls.series = doc, series
+
+    @classmethod
+    def rerun(cls, workers=4):
+        cls.running, cls.error = True, None
+        try:
+            pipeline_run.main(["--workers", str(workers), "--quiet"])
+            cls.load()
+        except BaseException as e:  # noqa: BLE001 - report anything to the console
+            cls.error = repr(e)
+        finally:
+            cls.running = False
+
+
+def with_ref(obj):
+    out = {"handover_ref": HANDOVER_REF}
+    out.update(obj)
+    out["handover_ref"] = HANDOVER_REF
+    return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "NightShift/1.0"
+
+    def log_message(self, fmt, *args):
+        if os.environ.get("NS_LOG"):
+            super().log_message(fmt, *args)
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(with_ref(obj), separators=(",", ":")).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        if u.path == "/api/rerun":
+            if State.running:
+                return self.send_json({"status": "already running"}, 409)
+            q = parse_qs(u.query)
+            workers = max(1, min(16, int(q.get("workers", ["4"])[0])))
+            State.rerun(workers)
+            if State.error:
+                return self.send_json({"status": "error", "error": State.error}, 500)
+            return self.send_json({"status": "ok", "perf": State.doc["perf"], "answers": State.doc["answers"]})
+        self.send_json({"error": "not found"}, 404)
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        p = u.path
+        q = parse_qs(u.query)
+        if not p.startswith("/api/"):
+            return self.static(p)
+        d = State.doc
+        if d is None:
+            return self.send_json({"error": "no results yet", "running": State.running}, 503)
+        if p == "/api/health":
+            return self.send_json({"status": "ok", "generated_at": d["generated_at"], "running": State.running})
+        if p == "/api/results":
+            return self.send_json(d)
+        if p == "/api/summary":
+            return self.send_json({k: d[k] for k in ("generated_at", "window", "answers", "summary", "perf", "config")})
+        if p == "/api/answers":
+            return self.send_json({"answers": d["answers"]})
+        if p == "/api/incidents":
+            inc = d["incidents"]
+            if "planned" in q:
+                want = q["planned"][0].lower() in ("1", "true", "yes")
+                inc = [i for i in inc if i["planned"] == want]
+            if "site" in q:
+                inc = [i for i in inc if i["site_id"] == q["site"][0]]
+            return self.send_json({"count": len(inc), "incidents": inc, "blips": d["blips"]})
+        if p == "/api/maintenance":
+            return self.send_json({"maintenance": d["maintenance"]})
+        if p == "/api/sleeping":
+            return self.send_json({"count": len(d["sleeping"]), "sleeping": d["sleeping"],
+                                   "near_misses": d["sleeping_near_misses"], "method": d["config"]["sleeping"]})
+        if p == "/api/timeline":
+            return self.send_json({"window": d["window"], "timeline": d["timeline"], "cells": d["cells"],
+                                   "maintenance": d["maintenance"]})
+        if p == "/api/traffic":
+            return self.send_json({"window": d["window"], "traffic_gb_per_interval": d["traffic_gb_per_interval"],
+                                   "prb_pct_per_interval": d["prb_pct_per_interval"],
+                                   "by_vendor_gb": d["summary"]["traffic_by_vendor_gb"]})
+        if p == "/api/quality":
+            return self.send_json(d["quality"])
+        if p == "/api/cells":
+            return self.send_json({"cells": d["cells"]})
+        if p.startswith("/api/cell/"):
+            cid = p.rsplit("/", 1)[-1]
+            meta = next((c for c in d["cells"] if c["cell_id"] == cid), None)
+            if meta is None:
+                return self.send_json({"error": f"unknown cell {cid}"}, 404)
+            row = d["timeline"]["rows"][d["timeline"]["cells"].index(cid)]
+            return self.send_json({
+                "cell": meta, "status": row, "series": State.series.get(cid),
+                "incidents": [i for i in d["incidents"] if cid in i["cells"]],
+                "sleeping": [s for s in d["sleeping"] if s["cell_id"] == cid],
+            })
+        if p == "/api/handover":
+            return self.send_json({"format": "markdown", "text": handover_markdown(d)})
+        if p == "/api/progress":
+            try:
+                with open(os.path.join(OUT, "progress.json")) as f:
+                    prog = json.load(f)
+            except OSError:
+                prog = {}
+            prog["running"] = State.running
+            return self.send_json(prog)
+        self.send_json({"error": "not found"}, 404)
+
+    def static(self, path):
+        if path in ("", "/"):
+            path = "/index.html"
+        full = os.path.normpath(os.path.join(CONSOLE, path.lstrip("/")))
+        if not full.startswith(CONSOLE) or not os.path.isfile(full):
+            self.send_response(404)
+            self.end_headers()
+            return
+        with open(full, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", (mimetypes.guess_type(full)[0] or "application/octet-stream"))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--rerun", action="store_true", help="always run the pipeline at start-up")
+    a = ap.parse_args()
+    if a.rerun or not os.path.exists(os.path.join(OUT, "results.json")):
+        print("running pipeline ...")
+        State.rerun(a.workers)
+        if State.error:
+            raise SystemExit(State.error)
+    else:
+        State.load()
+    print(f"console on http://localhost:{a.port}  (handover_ref {HANDOVER_REF})")
+    ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
