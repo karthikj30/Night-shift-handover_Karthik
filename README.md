@@ -13,9 +13,9 @@ What broke last night · how much traffic the network carried · which cells loo
 ![Tests](https://img.shields.io/badge/tests-17%20passing-2ea44f)
 ![handover_ref](https://img.shields.io/badge/handover__ref-NOC--8239-9887ef)
 
-[Answers](#-answers) · [Run it](#-run-it) · [Console](#-the-console) · [Pipeline](#-the-pipeline) · [Rules](#-the-rules-as-implemented) · [Sleeping cells](#-sleeping-cells) · [Dictionary error](#-what-the-dictionary-gets-wrong) · [Change request](#-change-request) · [Rows/s](#-rows-per-second) · [What I cut](#-what-i-cut)
+[Answers](#-answers) · [Run it](#-run-it) · [Console](#-the-console) · [3D RAN Twin](#-3d-ran-digital-twin--telecom-uiux) · [AI Agent &amp; USP](#-additional-usp-features-groq-ai-agent--vector-pdf) · [Pipeline](#-the-pipeline) · [Rules](#-the-rules-as-implemented) · [Sleeping cells](#-sleeping-cells) · [Dictionary error](#-what-the-dictionary-gets-wrong) · [Change request](#-change-request) · [Rows/s](#-rows-per-second) · [What I cut](#-what-i-cut)
 
-<img src="docs/console.png" alt="The console: answer tiles, last night vs the night before, incident table" width="900">
+<img src="docs/overview-telecom.png" alt="Telecom Command Console: live RAN ticker, 3-sector RF radar, carrier band health, A1–A7 answers &amp; USP trust strip" width="900">
 
 </div>
 
@@ -128,6 +128,55 @@ One page in plain HTML, CSS and JS. No build step, no framework, no login.
 <img src="docs/map-light.png" alt="Network map in the light theme" width="900">
 
 <img src="docs/sleeping.png" alt="Sleeping-cell cards with evidence and this-day vs other-day traffic" width="900">
+
+---
+
+## 🛸 3D RAN Digital Twin &amp; Telecom UI/UX
+
+A zero-dependency interactive 3D engine (`console/ran3d.js`) renders the active dataset and `#slider` timeline cursor in real time using custom 3D perspective projection (drag to orbit, scroll to zoom, click any 3D tower/sector/bar to inspect) alongside bespoke telecom typography (`Syne`, `Space Grotesk`, `JetBrains Mono`), a scrolling `RAN TELEMETRY · NOC-8239` ticker, a sweeping 3-sector RF azimuth radar, and `700 / 1800 / 2300 MHz` carrier-band health ribbons.
+
+### 1. 160-Site Hexagonal RAN Constellation
+Extrudes all `160` sites (`480` directional cells) by cluster with 3-sector antenna crowns, pulsing fault beacons, animated S1/X2 backhaul packet arcs from the core aggregation node, and switchable elevation metrics (*Outage impact &amp; sleeping*, *Live status @ scrubber*, *Sleeping-cell spotlight*, *Telemetry trust deficit*).
+
+<img src="docs/ran3d-clusters.png" alt="3D RAN Digital Twin: 160-site hexagonal constellation with P1 MH5256 beacon and S1/X2 backhaul arcs" width="900">
+
+### 2. 3D Macro Cell Tower Mast Inspector (`0° / 120° / 240°` RF Cones)
+Focuses on any tower (with one-click jump buttons for **⚡ Top P1 Mast** and **☾ Sleeping Mast**) to render a 3-legged lattice tower with volumetric 3D RF radiation cones and propagating wavefronts per sector. Clicking any RF sector opens its counter drawer directly.
+
+<img src="docs/ran3d-mast.png" alt="3D Cell Tower Mast Inspector: MH5256 lattice tower with 700, 1800, and 2300 MHz volumetric RF cones" width="900">
+
+### 3. 3D 48h Traffic, Vendor &amp; Fault Skyline
+Projects all `48` hours across `ALPHA`, `BRAVO`, and `CHARLIE` depth lanes (`Z`), pairing carried traffic height with crimson incident spires and a translucent 3D laser plane synced to the timeline scrubber.
+
+<img src="docs/ran3d-skyline.png" alt="3D 48h Traffic and Fault Skyline across ALPHA, BRAVO, and CHARLIE lanes" width="900">
+
+---
+
+## ✨ Additional USP Features, Groq AI Agent &amp; Vector PDF
+
+### Incident Severity (`P1`–`P4`), Fingerprints, Evidence Packs &amp; Handover Triage
+Incidents are ranked with explainable severity scores (`P1`–`P4`), deterministic fingerprints (`whole_site_outage`, `multi_cell_outage`, `single_cell_outage_with_reset`, `late_revealed_outage`), downloadable JSON evidence packs (`GET /api/incidents/<id>/evidence`), a 3-sector site topology drawer (`GET /api/topology/<site_id>`), alert lifecycle suppression stats, and shared triage states (`New` → `Ack` → `Ticketed` → `Escalated`) via `/api/triage`.
+
+<img src="docs/incidents-evidence.png" alt="What broke panel with Incident Evidence Pack drawer, 5-min cell strips, severity breakdown and triage" width="900">
+
+### Groq NOC AI Agent, Voice Assistant &amp; One-Click Shift Automations
+Built into both local `server.py` (`pipeline/copilot.py`) and zero-dependency Vercel Serverless Functions (`api/_agent.js`, `api/copilot/status.js`, `api/agent/run.js`, `api/agent/automations/*.js`, `api/agent/transcribe.js`) using `GROQ_API_KEY`:
+- **Multi-step tool-calling agent** (`openai/gpt-oss-120b` with deterministic local fallback when unconfigured) executing canonical lookups (`query_incidents`, `get_incident_evidence`, `get_sleeping_cells`, `get_telemetry_trust`, `get_site_topology`, `triage_incident`, `run_fault_injection_replay`, `generate_pdf_report`) with transparent tool traces, clickable citations, and strict abstention on unobservable claims.
+- **Two-way Voice Assistant**: **🎤 Speak query** records microphone audio to `POST /api/agent/transcribe` (Groq `whisper-large-v3-turbo`, with Web Speech fallback) and **🔊 Auto-speak replies** reads answers aloud via Web Speech synthesis.
+- **Three One-Click Shift Playbooks**: *Shift Handover Brief*, *Auto-Triage P1 &amp; Sleepers*, and *Integrity &amp; Replay Watchdog*.
+
+<img src="docs/groq-agent-voice.png" alt="Groq NOC AI Agent drawer with Shift Automations, Whisper voice input, live gpt-oss-120b trace and clickable citations" width="900">
+
+### Telemetry Trust Profiles, Multi-KPI MAD Screening &amp; Fault-Injection Replay
+- **Per-Cell Telemetry Trust (`0–100`)**: Scores every cell using observed coverage vs expected intervals, KiB/value duplicate conflicts, unexpected restarts, and late-row rebuilds (`GET /api/quality/cells`), plus robust MAD screening on call-drop rates.
+- **Fault-Injection Replay Suite (`pipeline/replay.py`)**: Runs `6` deterministic synthetic fault scenarios (`duplicate_kib_conflict`, `late_correction_feed`, `counter_reset_and_gap`, `site_overlap_partial_maint`, `sleeping_cell_vs_quiet_cell`, `charlie_fraction_prb`) verifying `0.0000 GB` traffic reconciliation error right from the UI (`▶ Verify fault-injection replay`) or `POST /api/replay`.
+
+<img src="docs/telemetry-trust-replay.png" alt="Fault-injection replay verification (6/6 PASS) and Per-Cell Telemetry Trust Profile table" width="900">
+
+### Pure-Python Multi-Page Vector PDF Report
+Clicking **📄 PDF Report** in the header (or asking the Groq AI Agent to generate a PDF report) downloads a multi-page PDF 1.4 vector report (`pipeline/report_pdf.py` / `GET /api/report/pdf` / `GET /api/change/report/pdf`) containing A1–A7 summaries, 48h hourly traffic charts with unplanned markers, CHARLIE-rescaled PRB utilisation charts, priority &amp; trust bar charts, sleeping-cell comparisons, incident logs, maintenance audits, and dictionary findings.
+
+<img src="docs/pdf-report.png" alt="Generated multi-page vector PDF report with 48h traffic, PRB utilisation and severity charts" width="900">
 
 ### API
 
@@ -373,15 +422,17 @@ pipeline/report_pdf.py   pure-Python vector PDF report generator with embedded c
 pipeline/handover.py     markdown handover note
 pipeline/common.py       config, reference data, time helpers
 server.py                JSON API + console + bundled data (stdlib http.server)
-console/                 index.html, app.js, style.css
+console/                 index.html, app.js, ran3d.js, style.css
 console/engine/          core.js (rules engine), worker.js (Web Worker), runner.js (live feed)
+api/                     Vercel Node.js serverless endpoints for Groq Agent, Whisper, Automations & Triage
 tests/test_rules.py      one test per rule + worker-count invariance
 tests/test_usp_features.py  trust profiles, evidence packs, MAD screening, replay & API contract
 tools/verify_pandas.py   independent recomputation of A1–A4
 tools/check_browser_engine.js  browser engine vs Python, field by field
 tools/bench.py           rows/s with 1/2/4 workers
-tools/export_static.py   static build for Vercel
+tools/export_static.py   static + PDF build for Vercel
+vercel.json              Vercel static rewrites + serverless function bundle config
 config.json              every rule threshold
 data/                    kpi_5min.csv, kpi_late.csv (change request), cells.csv, maintenance.csv
-docs/                    screenshots
+docs/                    console & 3D screenshots (overview-telecom, ran3d-*, incidents-evidence, groq-agent-voice, telemetry-trust-replay, pdf-report)
 ```
