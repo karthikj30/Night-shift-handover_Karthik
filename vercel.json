@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo 'no dependencies'",
+  "buildCommand": "python3 tools/export_static.py --workers 4",
+  "outputDirectory": "public",
+  "rewrites": [
+    { "source": "/api/cell/:id", "destination": "/api/cell/:id.json" },
+    { "source": "/api/:name", "destination": "/api/:name.json" }
+  ],
+  "headers": [
+    { "source": "/api/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60" }] }
+  ]
+}

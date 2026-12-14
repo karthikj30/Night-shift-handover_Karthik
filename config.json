@@ -12,7 +12,11 @@
   "maintenance_tz_offset_min": 330,
   "maintenance_pad_before_min": 0,
   "maintenance_pad_after_min": 0,
-  "prb_fraction_vendors": ["CHARLIE"],
+  "night_start_hour_local": 18,
+  "night_end_hour_local": 6,
+  "prb_fraction_vendors": [
+    "CHARLIE"
+  ],
   "prb_auto_detect_fraction": true,
   "sleeping": {
     "min_run_intervals": 6,

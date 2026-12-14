@@ -14,11 +14,20 @@ A streaming pipeline and a web console for 48 hours of 5-minute counters from 48
 |---|---|---|
 | A1 | Clean readings (after R1) | **272903** |
 | A2 | Total traffic, GB (R3) | **68109.28** |
-| A3 | Unplanned incidents (R4–R6) | **22** (plus 5 planned, 12 one-interval blips) |
+| A3 | Unplanned incidents (R4–R6) | **22** over 48 h (plus 5 planned, 12 one-interval blips) |
 | A4 | Mean PRB, % (R7) | **42.14** (33.51 if CHARLIE is left unscaled, see below) |
 | A5 | Sleeping cells | **MH1453-3,MH5288-3,MH6149-1,MH7091-2,MH9970-2** |
 | A6 | Total traffic after the change, GB | _pending: the change request has not been released yet_ |
 | A7 | Unplanned incidents after the change | _pending_ |
+
+**What broke last night.** The feed ends at 05:30 IST on 9 Dec, so "last night" is 8 Dec 18:00 → 9 Dec 06:00 IST:
+
+- **3 unplanned**: MH5256 (whole site, 90 min), MH5540-3 (60 min), MH3870-2 (60 min).
+- **2 planned**: MH2612 and MH2414, both inside their approved windows.
+
+The night before (7–8 Dec) was busier: 9 unplanned and 3 planned. The console shows both nights side by side. The night hours are set in `config.json` (`night_start_hour_local`, `night_end_hour_local`). A3 counts the whole 48 h, as the rules define it.
+
+**Live copy:** the console is deployed on Vercel (link below under "Deploy").
 
 `tools/verify_pandas.py` recomputes A1–A4 independently with pandas, loading the whole file the slow, obvious way. All four match.
 
@@ -61,6 +70,32 @@ python3 -m pipeline.run --workers 4 --rate 20000
 The last one replays the file as a live feed at 20k rows/s. `out/progress.json` and `GET /api/progress` show how far it has got.
 
 Input paths default to `data/`. Override them with `--input --cells --maintenance --config --out`.
+
+## Deploy (Vercel)
+
+`vercel.json` builds a **read-only static copy**. The build runs `python3 tools/export_static.py`, which runs the same streaming pipeline and then pre-renders every API document into `public/api/*.json`, each still carrying `handover_ref`. Rewrites keep the URLs the same (`/api/summary`, `/api/cell/MH7091-2`, …). Serverless functions can't run a multi-process pipeline, so the deployed copy has no "Re-run pipeline" button and ignores query filters such as `?planned=false`. Run `python3 server.py` locally for the live version.
+
+## Brief checklist
+
+| The brief asks for | Where |
+|---|---|
+| Read `kpi_5min.csv` row by row as a live feed, don't load it all | `pipeline/run.py` reader: one line at a time, watermark; peak 5,708 rows buffered; `--rate` replays it live |
+| More than one worker | `--workers N` processes, partitioned by site (`pipeline/worker.py`) |
+| R1 duplicates, highest `ingest_seq` | worker dedup on open intervals; test `test_r1_…` |
+| R2 rows ≤ 2 h late | reader drops anything later than newest − 2 h, exact per row; test `test_r2_…` |
+| R3 running counter, restarts, first = 0, 1 GB = 10⁹ | worker `finalize`; test `test_r3_…` |
+| R4 down only when `avail_sec` = 0, missing ≠ down | worker; grey "missing" on the map; test `test_r4_r5_…` |
+| R5 ≥ 2 in a row; overlapping on one site = one | `detect.find_incidents`; test `test_r5_…` |
+| R6 planned only if fully inside the site's window | IST → UTC conversion; test `test_r6_…` |
+| R7 PRB 0–100, empty values left out | CHARLIE ×100 (dictionary finding); test `test_r7_…` |
+| Picture 1: odometer counter | R3 as above, 75 restarts handled |
+| Picture 2: squares, site overlap, planned window, single red ≠ incident, grey ≠ outage | incident drawer draws exactly this picture; 12 single blips listed separately |
+| Picture 3: available but no traffic when normally busy; quiet every day ≠ asleep | sleeping-cell method compares with the same time on the other day |
+| Console: incidents, map of all cells over time, sleeping suspects with evidence | `console/`: "What broke", "Network map" (+ time scrubber), "Sleeping-cell suspects" |
+| No login screen | none |
+| README: receipt on line 1, how to run, dictionary error, what was cut, rows/s 1 & 4 workers | this file |
+| Every JSON the API returns has `"handover_ref": "NOC-8239"` | `server.with_ref`, also every static file |
+| Commit at least every 30 min, public repo | git history; **the repository must be public** for submission |
 
 ## How the pipeline works
 
@@ -140,6 +175,7 @@ Other things I checked and found consistent with the page:
 `python3 server.py` → http://localhost:8000
 
 - **Answer tiles** A1–A5, with context (traffic by vendor, PRB unscaled vs scaled).
+- **Last night vs the night before.** Two cards with unplanned and planned counts and the sites affected; click one to filter the table.
 - **What broke.** A table of incidents filterable by unplanned, planned or all, with free-text search. Times are in IST or UTC (toggle in the header), with duration, cells down and an estimate of the GB not carried (from the same cells' usual traffic at that time). Click a row to see the incident cell by cell as 5-minute squares, ±2 h around it, with the maintenance window drawn in. That's the same picture as the brief. It also lists single-interval blips, and the maintenance windows with whether work was actually seen.
 - **Network map.** Every cell × every 5-minute interval on a canvas, grouped by cluster. The colours are up, partial, missing, decommissioned, blip, unplanned, planned and sleeping. Approved windows are dashed boxes. "Problem cells only" zooms in on affected sites, and "All 480 cells" shows everything. Hover shows details; click opens a cell or incident.
 - **Time scrubber.** Play through the 48 h or use ← →. Every site is shown as a tile (3 cells each) at the selected moment, with live counts, network GB in that interval, and active incidents.
@@ -221,6 +257,8 @@ console/              index.html, app.js, style.css
 tests/test_rules.py   one test per rule on a hand-made feed + worker-count invariance
 tools/verify_pandas.py  independent recomputation of A1-A4
 tools/bench.py        rows/s with 1/2/4 workers
+tools/export_static.py  static build of console + API for Vercel
+vercel.json           Vercel build + /api rewrites
 config.json           every rule threshold
 data/                 kpi_5min.csv, cells.csv, maintenance.csv
 ```

@@ -19,7 +19,7 @@ const STATUS = {
 };
 const PROBLEM = new Set(['I', 'M', 'd', 'S']);
 
-const S = { d: null, tz: 'ist', incFilter: 'unplanned', incSearch: '', onlyProblems: true, iv: 0, playing: null, res: 12, rawPrb: false, selInc: null };
+const S = { d: null, tz: 'ist', incFilter: 'unplanned', incSearch: '', night: 'any', onlyProblems: true, iv: 0, playing: null, res: 12, rawPrb: false, selInc: null };
 
 /* ---------- time ---------- */
 const start = () => Date.parse(S.d.window.start_utc);
@@ -54,6 +54,8 @@ async function load() {
   S.d.maintenance.forEach((m) => (S.mwBySite[m.site_id] = S.mwBySite[m.site_id] || []).push(m));
   if (!S.iv) S.iv = S.d.incidents.find((i) => !i.planned)?.start_iv ?? 0;
   renderAll();
+  const health = await api('/api/health').catch(() => ({}));
+  if (health.mode === 'static') { const b = $('#rerun'); b.disabled = true; b.textContent = 'Read-only deploy'; b.title = 'This copy is pre-computed. Run `python3 server.py` locally to re-run the pipeline.'; }
   const note = await api('/api/handover');
   S.note = note.text;
   $('#note').textContent = note.text;
@@ -64,6 +66,7 @@ function renderAll() {
   $('#ref').textContent = d.handover_ref;
   $('#sub').textContent = `${d.summary.cells} cells · ${d.summary.sites} sites · ${fmtIso(d.window.start_utc)} → ${fmtIso(d.window.end_utc)} ${tzName()} · generated ${fmtIso(d.generated_at)}`;
   renderAnswers();
+  renderNights();
   renderIncidents();
   renderMaintenance();
   renderLegend();
@@ -103,6 +106,7 @@ function renderIncidents() {
   if (S.incFilter === 'planned') list = list.filter((i) => i.planned);
   if (S.incFilter === 'unplanned') list = list.filter((i) => !i.planned);
   const q = S.incSearch.trim().toLowerCase();
+  if (S.night !== 'any') list = list.filter((i) => i.night === S.night);
   if (q) list = list.filter((i) => [i.id, i.site_id, i.vendor, i.cluster, ...i.cells].join(' ').toLowerCase().includes(q));
   const head = `<tr><th>ID</th><th>Site</th><th>Cells down</th><th>Vendor</th><th>Cluster</th><th>Start ${tzName()}</th><th>End</th><th class="num">Minutes</th><th>Type</th><th class="num">Est. GB not carried</th></tr>`;
   const rows = list.map((i) => `<tr class="click" data-inc="${i.id}">
@@ -117,6 +121,22 @@ function renderIncidents() {
   $('#blipSummary').textContent = `${b.length} single-interval blips (avail_sec = 0 for one interval only — not incidents)`;
   $('#blips').innerHTML = b.map((x) => `<span data-cell="${x.cell_id}" title="${x.start_utc}">${x.cell_id} · ${fmtIso(x.start_utc)}</span>`).join('');
   $('#blips').querySelectorAll('span').forEach((s) => s.addEventListener('click', () => openCell(s.dataset.cell)));
+}
+
+function renderNights() {
+  const s = S.d.summary, nights = s.nights || [];
+  const sel = $('#nightSel');
+  sel.innerHTML = `<option value="any">Any time (48 h)</option>` + nights.slice().reverse().map((n) =>
+    `<option value="${n}" ${S.night === n ? 'selected' : ''}>Night ${n}${n === s.last_night ? ' · last night' : ''}</option>`).join('');
+  sel.value = S.night;
+  $('#nights').innerHTML = nights.slice().reverse().map((n) => {
+    const inn = S.d.incidents.filter((i) => i.night === n), un = inn.filter((i) => !i.planned);
+    return `<div class="night ${S.night === n ? 'on' : ''}" data-night="${n}">
+      <div class="t">${n === s.last_night ? 'Last night' : 'Night before'} · ${n} · 18:00–06:00 IST</div>
+      <div class="n">${un.length} unplanned<small>${inn.length - un.length} planned · ${un.reduce((a, i) => a + i.duration_min, 0)} min down in total</small></div>
+      <div class="s">${un.map((i) => i.site_id).join(' · ') || 'quiet night'}</div></div>`;
+  }).join('');
+  $('#nights').querySelectorAll('.night').forEach((el) => el.addEventListener('click', () => { S.night = S.night === el.dataset.night ? 'any' : el.dataset.night; renderNights(); renderIncidents(); }));
 }
 
 function renderMaintenance() {
@@ -496,6 +516,7 @@ function hideTip() { $('#tip').style.display = 'none'; }
 /* ---------- wiring ---------- */
 function wire() {
   $('#incFilters').addEventListener('click', (e) => { const b = e.target.closest('button[data-f]'); if (!b) return; S.incFilter = b.dataset.f; $('#incFilters').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); renderIncidents(); });
+  $('#nightSel').addEventListener('change', (e) => { S.night = e.target.value; renderNights(); renderIncidents(); });
   $('#incSearch').addEventListener('input', (e) => { S.incSearch = e.target.value; renderIncidents(); });
   $('#tz').addEventListener('change', (e) => { S.tz = e.target.value; renderAll(); });
   $('#onlyProblems').addEventListener('click', () => { S.onlyProblems = true; $('#onlyProblems').classList.add('on'); $('#allCells').classList.remove('on'); drawHeat(); });
@@ -521,7 +542,7 @@ function wire() {
     const b = $('#rerun'); b.disabled = true; b.textContent = 'Running…';
     try { const r = await api('/api/rerun?workers=4', { method: 'POST' }); await load(); b.textContent = `Done · ${r.perf.rows_per_sec.toLocaleString('en-US')} rows/s`; }
     catch (err) { b.textContent = 'Failed: ' + err.message; }
-    setTimeout(() => { b.disabled = false; b.textContent = 'Re-run pipeline'; }, 2500);
+    setTimeout(() => { if (b.textContent !== 'Read-only deploy') { b.disabled = false; b.textContent = 'Re-run pipeline'; } }, 2500);
   });
   let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { drawHeat(); renderTraffic(); renderSleeping(); }, 150); });
 }

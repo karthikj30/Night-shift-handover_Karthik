@@ -59,6 +59,64 @@ def with_ref(obj):
     return out
 
 
+def api_get(d, series, p, q=None):
+    """Every GET endpoint, as (status, document). Shared with tools/export_static.py."""
+    q = q or {}
+    if p == "/api/health":
+        return 200, {"status": "ok", "generated_at": d["generated_at"], "mode": "live"}
+    if p == "/api/results":
+        return 200, d
+    if p == "/api/summary":
+        return 200, {k: d[k] for k in ("generated_at", "window", "answers", "summary", "perf", "config")}
+    if p == "/api/answers":
+        return 200, {"answers": d["answers"]}
+    if p == "/api/incidents":
+        inc = d["incidents"]
+        if "planned" in q:
+            want = q["planned"][0].lower() in ("1", "true", "yes")
+            inc = [i for i in inc if i["planned"] == want]
+        if "site" in q:
+            inc = [i for i in inc if i["site_id"] == q["site"][0]]
+        if "night" in q:
+            inc = [i for i in inc if i.get("night") == q["night"][0]]
+        return 200, {"count": len(inc), "incidents": inc, "blips": d["blips"],
+                     "nights": d["summary"].get("nights"), "last_night": d["summary"].get("last_night")}
+    if p == "/api/maintenance":
+        return 200, {"maintenance": d["maintenance"]}
+    if p == "/api/sleeping":
+        return 200, {"count": len(d["sleeping"]), "sleeping": d["sleeping"],
+                     "near_misses": d["sleeping_near_misses"], "method": d["config"]["sleeping"]}
+    if p == "/api/timeline":
+        return 200, {"window": d["window"], "timeline": d["timeline"], "cells": d["cells"],
+                     "maintenance": d["maintenance"]}
+    if p == "/api/traffic":
+        return 200, {"window": d["window"], "traffic_gb_per_interval": d["traffic_gb_per_interval"],
+                     "prb_pct_per_interval": d["prb_pct_per_interval"],
+                     "by_vendor_gb": d["summary"]["traffic_by_vendor_gb"]}
+    if p == "/api/quality":
+        return 200, d["quality"]
+    if p == "/api/cells":
+        return 200, {"cells": d["cells"]}
+    if p.startswith("/api/cell/"):
+        cid = p.rsplit("/", 1)[-1]
+        meta = next((c for c in d["cells"] if c["cell_id"] == cid), None)
+        if meta is None:
+            return 404, {"error": f"unknown cell {cid}"}
+        row = d["timeline"]["rows"][d["timeline"]["cells"].index(cid)]
+        return 200, {"cell": meta, "status": row, "series": series.get(cid),
+                     "incidents": [i for i in d["incidents"] if cid in i["cells"]],
+                     "sleeping": [s for s in d["sleeping"] if s["cell_id"] == cid]}
+    if p == "/api/handover":
+        return 200, {"format": "markdown", "text": handover_markdown(d)}
+    if p == "/api/progress":
+        try:
+            with open(os.path.join(OUT, "progress.json")) as f:
+                return 200, json.load(f)
+        except OSError:
+            return 200, {}
+    return 404, {"error": "not found"}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "NightShift/1.0"
 
@@ -97,60 +155,10 @@ class Handler(BaseHTTPRequestHandler):
         d = State.doc
         if d is None:
             return self.send_json({"error": "no results yet", "running": State.running}, 503)
-        if p == "/api/health":
-            return self.send_json({"status": "ok", "generated_at": d["generated_at"], "running": State.running})
-        if p == "/api/results":
-            return self.send_json(d)
-        if p == "/api/summary":
-            return self.send_json({k: d[k] for k in ("generated_at", "window", "answers", "summary", "perf", "config")})
-        if p == "/api/answers":
-            return self.send_json({"answers": d["answers"]})
-        if p == "/api/incidents":
-            inc = d["incidents"]
-            if "planned" in q:
-                want = q["planned"][0].lower() in ("1", "true", "yes")
-                inc = [i for i in inc if i["planned"] == want]
-            if "site" in q:
-                inc = [i for i in inc if i["site_id"] == q["site"][0]]
-            return self.send_json({"count": len(inc), "incidents": inc, "blips": d["blips"]})
-        if p == "/api/maintenance":
-            return self.send_json({"maintenance": d["maintenance"]})
-        if p == "/api/sleeping":
-            return self.send_json({"count": len(d["sleeping"]), "sleeping": d["sleeping"],
-                                   "near_misses": d["sleeping_near_misses"], "method": d["config"]["sleeping"]})
-        if p == "/api/timeline":
-            return self.send_json({"window": d["window"], "timeline": d["timeline"], "cells": d["cells"],
-                                   "maintenance": d["maintenance"]})
-        if p == "/api/traffic":
-            return self.send_json({"window": d["window"], "traffic_gb_per_interval": d["traffic_gb_per_interval"],
-                                   "prb_pct_per_interval": d["prb_pct_per_interval"],
-                                   "by_vendor_gb": d["summary"]["traffic_by_vendor_gb"]})
-        if p == "/api/quality":
-            return self.send_json(d["quality"])
-        if p == "/api/cells":
-            return self.send_json({"cells": d["cells"]})
-        if p.startswith("/api/cell/"):
-            cid = p.rsplit("/", 1)[-1]
-            meta = next((c for c in d["cells"] if c["cell_id"] == cid), None)
-            if meta is None:
-                return self.send_json({"error": f"unknown cell {cid}"}, 404)
-            row = d["timeline"]["rows"][d["timeline"]["cells"].index(cid)]
-            return self.send_json({
-                "cell": meta, "status": row, "series": State.series.get(cid),
-                "incidents": [i for i in d["incidents"] if cid in i["cells"]],
-                "sleeping": [s for s in d["sleeping"] if s["cell_id"] == cid],
-            })
-        if p == "/api/handover":
-            return self.send_json({"format": "markdown", "text": handover_markdown(d)})
-        if p == "/api/progress":
-            try:
-                with open(os.path.join(OUT, "progress.json")) as f:
-                    prog = json.load(f)
-            except OSError:
-                prog = {}
-            prog["running"] = State.running
-            return self.send_json(prog)
-        self.send_json({"error": "not found"}, 404)
+        code, obj = api_get(d, State.series, p, q)
+        if p == "/api/health" or p == "/api/progress":
+            obj["running"] = State.running
+        return self.send_json(obj, code)
 
     def static(self, path):
         if path in ("", "/"):

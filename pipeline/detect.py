@@ -14,6 +14,21 @@ def ist(dt):
     return dt.astimezone(IST).strftime("%Y-%m-%d %H:%M")
 
 
+def night_of(cfg, dt):
+    """Which night shift a moment falls in, in local (IST) time.
+    Returns e.g. '07-08 Dec' for 18:00 on 7 Dec .. 06:00 on 8 Dec, or None in the day."""
+    loc = dt + timedelta(minutes=cfg["maintenance_tz_offset_min"])
+    a, b = cfg.get("night_start_hour_local", 18), cfg.get("night_end_hour_local", 6)
+    if loc.hour >= a:
+        d0 = loc.date()
+    elif loc.hour < b:
+        d0 = loc.date() - timedelta(days=1)
+    else:
+        return None
+    d1 = d0 + timedelta(days=1)
+    return f"{d0.day:02d}-{d1.day:02d} {d1.strftime('%b')}"
+
+
 def merge_worker_results(results):
     stats = defaultdict(int)
     runs, cells = [], {}
@@ -110,6 +125,7 @@ def find_incidents(cfg, runs, cells_meta, maint, cell_series):
                           "start_iv": s, "end_iv": e}
                          for c, s, e in sorted(g["runs"], key=lambda r: (r[1], r[0]))],
                 "whole_site": len({r[0] for r in g["runs"]}) >= 3,
+                "night": night_of(cfg, start) or night_of(cfg, end - timedelta(minutes=step)),
                 "planned": planned_by is not None,
                 "ticket": planned_by["ticket"] if planned_by else None,
                 "activity": planned_by["activity"] if planned_by else None,

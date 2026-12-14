@@ -42,10 +42,12 @@
         <button data-f="unplanned" class="chip on">Unplanned</button>
         <button data-f="planned" class="chip">Planned</button>
         <button data-f="all" class="chip">All</button>
+        <select id="nightSel" aria-label="Night"></select>
         <input id="incSearch" type="search" placeholder="Filter site, cell, vendor…">
       </div>
     </div>
     <p class="hint">2+ consecutive intervals with <code>avail_sec = 0</code> on a cell; overlapping runs on one site are one incident; planned when fully inside the site's approved window (IST). Click a row for the cell-by-cell picture.</p>
+    <div class="nights" id="nights"></div>
     <div class="tablewrap"><table id="incTable"></table></div>
     <details class="sub-details"><summary id="blipSummary">Single-interval blips</summary><div id="blips" class="blips"></div></details>
     <h3>Maintenance windows</h3>

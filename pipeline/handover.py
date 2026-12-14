@@ -19,7 +19,17 @@ def handover_markdown(doc):
     L.append(f"- Sleeping cells (up but carrying nothing when normally busy): {a['A5_sleeping_cells'] or 'none'}.")
     L.append(f"- {a['A1_clean_readings']:,} clean readings; {s['missing_readings']} expected readings never arrived.")
     L.append("")
-    L.append("## Unplanned incidents")
+    nights = s.get("nights", [])
+    if nights:
+        L.append("## By night (18:00-06:00 IST)")
+        for nm in reversed(nights):
+            inn = [i for i in doc["incidents"] if i.get("night") == nm]
+            un = [i for i in inn if not i["planned"]]
+            tag = " - last night" if nm == s.get("last_night") else ""
+            L.append(f"- **{nm}{tag}**: {len(un)} unplanned ({', '.join(i['id'] + ' ' + i['site_id'] for i in un) or 'none'}); "
+                     f"{len(inn) - len(un)} planned.")
+        L.append("")
+    L.append("## Unplanned incidents (all 48 h)")
     if not unplanned:
         L.append("None.")
     for i in sorted(unplanned, key=lambda x: (-x["duration_min"], x["start_iv"])):

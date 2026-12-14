@@ -19,7 +19,7 @@ import zlib
 from datetime import datetime, timezone
 
 from .common import ROOT, IntervalIndex, iso, iv_to_utc, load_cells, load_config, load_maintenance, site_of
-from .detect import (HANDOVER_REF, build_status_matrix, find_incidents, find_sleeping,
+from .detect import (HANDOVER_REF, night_of, build_status_matrix, find_incidents, find_sleeping,
                      merge_worker_results, prb_scales)
 from .worker import worker_main
 
@@ -148,6 +148,13 @@ def run(args):
     missing = expected - stats["clean"]
 
     unplanned = [i for i in incidents if not i["planned"]]
+    cover = {}                                  # night label -> intervals of it inside the feed
+    for iv in range(n):
+        lbl = night_of(cfg, iv_to_utc(cfg, iv))
+        if lbl:
+            cover[lbl] = cover.get(lbl, 0) + 1
+    night_len = ((cfg.get("night_end_hour_local", 6) - cfg.get("night_start_hour_local", 18)) % 24) * 60 // cfg["interval_min"]
+    nights = [k for k, v in cover.items() if v * 2 >= night_len]   # ignore slivers of a night
     cell_order = sorted(cells, key=lambda c: (cells[c]["cluster"], cells[c]["site_id"], c))
     vendors = sorted(vol_iv)
     findings = [
@@ -207,6 +214,8 @@ def run(args):
                                        for v in vendors if prb_tot[v][1]},
             "prb_mean_unscaled_pct": round(prb_mean_raw, 2) if prb_mean_raw is not None else None,
             "missing_readings": missing,
+            "nights": nights,
+            "last_night": nights[-1] if nights else None,
         },
         "perf": {"workers": args.workers, "rows": rows, "ingest_seconds": round(elapsed, 3),
                  "rows_per_sec": round(rows / elapsed), "detect_seconds": round(t2 - t1, 3),
