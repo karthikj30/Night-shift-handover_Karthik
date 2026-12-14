@@ -9,6 +9,7 @@ import argparse
 import json
 import mimetypes
 import os
+import shutil
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +23,7 @@ from pipeline import run as pipeline_run  # noqa: E402
 
 OUT = os.path.join(ROOT, "out")
 CONSOLE = os.path.join(ROOT, "console")
+DATA_FILES = ("kpi_5min.csv", "cells.csv", "maintenance.csv")
 
 
 class State:
@@ -163,19 +165,30 @@ class Handler(BaseHTTPRequestHandler):
     def static(self, path):
         if path in ("", "/"):
             path = "/index.html"
-        full = os.path.normpath(os.path.join(CONSOLE, path.lstrip("/")))
-        if not full.startswith(CONSOLE) or not os.path.isfile(full):
+        # The bundled dataset and config are served too, so the console can replay
+        # the feed live in the browser. Only these exact files; nothing else under ROOT.
+        extra = {f"/data/{n}": os.path.join(ROOT, "data", n) for n in DATA_FILES}
+        extra["/config.json"] = os.path.join(ROOT, "config.json")
+        if path in extra:
+            full = extra[path]
+        else:
+            full = os.path.normpath(os.path.join(CONSOLE, path.lstrip("/")))
+            if not full.startswith(CONSOLE + os.sep):
+                full = ""
+        if not full or not os.path.isfile(full):
             self.send_response(404)
             self.end_headers()
             return
-        with open(full, "rb") as f:
-            body = f.read()
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        if full.endswith(".csv"):
+            ctype = "text/csv; charset=utf-8"
         self.send_response(200)
-        self.send_header("Content-Type", (mimetypes.guess_type(full)[0] or "application/octet-stream"))
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(os.path.getsize(full)))
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
-        self.wfile.write(body)
+        with open(full, "rb") as f:  # streamed in chunks, never read whole
+            shutil.copyfileobj(f, self.wfile, 1 << 16)
 
 
 def main():

@@ -29,6 +29,11 @@ with open(os.path.join(ROOT, "out", "cell_series.json")) as f:
 shutil.rmtree(a.out, ignore_errors=True)
 shutil.copytree(os.path.join(ROOT, "console"), a.out)
 os.makedirs(os.path.join(a.out, "api", "cell"))
+# bundled feed + config, so the deployed console can replay the feed live in the browser
+os.makedirs(os.path.join(a.out, "data"))
+for n in ("kpi_5min.csv", "cells.csv", "maintenance.csv"):
+    shutil.copy(os.path.join(ROOT, "data", n), os.path.join(a.out, "data", n))
+shutil.copy(os.path.join(ROOT, "config.json"), os.path.join(a.out, "config.json"))
 
 
 def write(path, obj):

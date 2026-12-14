@@ -1,42 +1,64 @@
 RECEIPT: <paste the receipt from the submission page here, on this line>
 
-# Night Shift Handover
+<div align="center">
 
-A streaming pipeline and a web console for 48 hours of 5-minute counters from 480 cells. It answers three questions: what broke last night, how much traffic the network carried, and which cells look healthy but carry nothing.
+# ☾ Night Shift Handover
 
-- **Pipeline**: Python 3 standard library. One reader streams `kpi_5min.csv` line by line and sends rows to N worker processes, partitioned by site. Memory stays at about 2 hours of rows.
-- **Console**: one page in plain HTML and JS served by `server.py`, with a JSON API. There's no build step and no login.
-- **No dependencies** for the pipeline, server, console or tests. pandas is only needed for the optional cross-check script.
+**A streaming pipeline and a live NOC console for 48 hours of 5-minute counters from 480 mobile-network cells.**
+What broke last night · how much traffic the network carried · which cells look healthy but carry nothing.
 
-## Answers (from this dataset)
+[![Live console](https://img.shields.io/badge/live%20console-night--shift--handover.vercel.app-000?logo=vercel)](https://night-shift-handover.vercel.app)
+![Python](https://img.shields.io/badge/python-3.9%2B%20·%20stdlib%20only-3776ab?logo=python&logoColor=white)
+![Dependencies](https://img.shields.io/badge/dependencies-none-2ea44f)
+![Tests](https://img.shields.io/badge/tests-8%20passing-2ea44f)
+![handover_ref](https://img.shields.io/badge/handover__ref-NOC--8239-9887ef)
+
+[Answers](#-answers) · [Run it](#-run-it) · [Console](#-the-console) · [Pipeline](#-the-pipeline) · [Rules](#-the-rules-as-implemented) · [Sleeping cells](#-sleeping-cells) · [Dictionary error](#-what-the-dictionary-gets-wrong) · [Change request](#-change-request) · [Rows/s](#-rows-per-second) · [What I cut](#-what-i-cut)
+
+<img src="docs/console.png" alt="The console: answer tiles, last night vs the night before, incident table" width="900">
+
+</div>
+
+---
+
+## 📋 Answers
+
+From this dataset, produced by `python3 -m pipeline.run`:
 
 | | Question | Answer |
 |---|---|---|
-| A1 | Clean readings (after R1) | **272903** |
-| A2 | Total traffic, GB (R3) | **68109.28** |
-| A3 | Unplanned incidents (R4–R6) | **22** over 48 h (plus 5 planned, 12 one-interval blips) |
-| A4 | Mean PRB, % (R7) | **42.14** (33.51 if CHARLIE is left unscaled, see below) |
-| A5 | Sleeping cells | **MH1453-3,MH5288-3,MH6149-1,MH7091-2,MH9970-2** |
-| A6 | Total traffic after the change, GB | _pending: the change request has not been released yet_ |
-| A7 | Unplanned incidents after the change | _pending_ |
+| **A1** | Clean readings (after R1) | **272903** |
+| **A2** | Total traffic, GB (R3) | **68109.28** |
+| **A3** | Unplanned incidents (R4–R6) | **22** over 48 h, plus 5 planned and 12 one-interval blips |
+| **A4** | Mean PRB, % (R7) | **42.14** (33.51 if CHARLIE is left unscaled; [see the dictionary error](#-what-the-dictionary-gets-wrong)) |
+| **A5** | Sleeping cells | **MH1453-3,MH5288-3,MH6149-1,MH7091-2,MH9970-2** |
+| **A6** | Total traffic after the change, GB | _pending: the change request has not been released yet_ |
+| **A7** | Unplanned incidents after the change | _pending_ |
 
-**What broke last night.** The feed ends at 05:30 IST on 9 Dec, so "last night" is 8 Dec 18:00 → 9 Dec 06:00 IST:
+> [!NOTE]
+> **Checked three ways.** A1–A5 come from the Python streaming pipeline. `tools/verify_pandas.py` recomputes A1–A4 independently, loading the whole file into pandas the slow, obvious way. The in-browser engine (`tools/check_browser_engine.js`) reproduces every answer, incident and sleeping cell exactly. All three agree.
 
-- **3 unplanned**: MH5256 (whole site, 90 min), MH5540-3 (60 min), MH3870-2 (60 min).
-- **2 planned**: MH2612 and MH2414, both inside their approved windows.
+### What broke last night
 
-The night before (7–8 Dec) was busier: 9 unplanned and 3 planned. The console shows both nights side by side. The night hours are set in `config.json` (`night_start_hour_local`, `night_end_hour_local`). A3 counts the whole 48 h, as the rules define it.
+The feed ends at 05:30 IST on 9 Dec, so "last night" is **8 Dec 18:00 → 9 Dec 06:00 IST**:
 
-**Live console:** https://night-shift-handover.vercel.app (read-only copy; API e.g. https://night-shift-handover.vercel.app/api/summary)
+- **3 unplanned:** MH5256 (whole site, 90 min), MH5540-3 (60 min), MH3870-2 (60 min).
+- **2 planned:** MH2612 and MH2414, both inside their approved windows.
 
-`tools/verify_pandas.py` recomputes A1–A4 independently with pandas, loading the whole file the slow, obvious way. All four match.
+The night before (7–8 Dec) was busier: 9 unplanned and 3 planned. The console shows both nights side by side. A3 counts the whole 48 h, as the rules define it.
 
-## How to run
+---
 
-Requires Python 3.9 or newer. Nothing to install.
+## 🚀 Run it
+
+Requires **Python 3.9+**. Nothing to install.
 
 ```bash
-git clone <this repo> && cd Night-shift-handover_Karthik
+git clone https://github.com/karthikj30/Night-shift-handover_Karthik.git
+```
+
+```bash
+cd Night-shift-handover_Karthik
 ```
 
 ```bash
@@ -47,155 +69,60 @@ python3 -m pipeline.run --workers 4
 python3 server.py
 ```
 
-Then open http://localhost:8000. `server.py` runs the pipeline by itself if `out/results.json` is missing. `--rerun` forces a fresh run, and `--port` changes the port.
+Then open **http://localhost:8000**. `server.py` runs the pipeline by itself if `out/results.json` is missing (`--rerun` forces a fresh run; `--port` changes the port).
 
-Other commands:
-
-```bash
-python3 -m unittest -v
-```
-
-```bash
-python3 tools/bench.py --workers 1 4 --runs 5
-```
-
-```bash
-pip install pandas && python3 tools/verify_pandas.py
-```
-
-```bash
-python3 -m pipeline.run --workers 4 --rate 20000
-```
-
-The last one replays the file as a live feed at 20k rows/s. `out/progress.json` and `GET /api/progress` show how far it has got.
-
-Input paths default to `data/`. Override them with `--input --cells --maintenance --config --out`.
-
-## Deploy (Vercel)
-
-Live at **https://night-shift-handover.vercel.app**. Every push to `main` redeploys it.
-
-`vercel.json` builds a **read-only static copy**. The build runs `python3 tools/export_static.py`, which runs the same streaming pipeline and then pre-renders every API document into `public/api/*.json`, each still carrying `handover_ref`. Rewrites keep the URLs the same (`/api/summary`, `/api/cell/MH7091-2`, …). Serverless functions can't run a multi-process pipeline, so the deployed copy has no "Re-run pipeline" button and ignores query filters such as `?planned=false`. Run `python3 server.py` locally for the live version.
-
-## Brief checklist
-
-| The brief asks for | Where |
+| Command | What it does |
 |---|---|
-| Read `kpi_5min.csv` row by row as a live feed, don't load it all | `pipeline/run.py` reader: one line at a time, watermark; peak 5,708 rows buffered; `--rate` replays it live |
-| More than one worker | `--workers N` processes, partitioned by site (`pipeline/worker.py`) |
-| R1 duplicates, highest `ingest_seq` | worker dedup on open intervals; test `test_r1_…` |
-| R2 rows ≤ 2 h late | reader drops anything later than newest − 2 h, exact per row; test `test_r2_…` |
-| R3 running counter, restarts, first = 0, 1 GB = 10⁹ | worker `finalize`; test `test_r3_…` |
-| R4 down only when `avail_sec` = 0, missing ≠ down | worker; grey "missing" on the map; test `test_r4_r5_…` |
-| R5 ≥ 2 in a row; overlapping on one site = one | `detect.find_incidents`; test `test_r5_…` |
-| R6 planned only if fully inside the site's window | IST → UTC conversion; test `test_r6_…` |
-| R7 PRB 0–100, empty values left out | CHARLIE ×100 (dictionary finding); test `test_r7_…` |
-| Picture 1: odometer counter | R3 as above, 75 restarts handled |
-| Picture 2: squares, site overlap, planned window, single red ≠ incident, grey ≠ outage | incident drawer draws exactly this picture; 12 single blips listed separately |
-| Picture 3: available but no traffic when normally busy; quiet every day ≠ asleep | sleeping-cell method compares with the same time on the other day |
-| Console: incidents, map of all cells over time, sleeping suspects with evidence | `console/`: "What broke", "Network map" (+ time scrubber), "Sleeping-cell suspects" |
-| No login screen | none |
-| README: receipt on line 1, how to run, dictionary error, what was cut, rows/s 1 & 4 workers | this file |
-| Every JSON the API returns has `"handover_ref": "NOC-8239"` | `server.with_ref`, also every static file |
-| Commit at least every 30 min, public repo | git history; **the repository must be public** for submission |
+| `python3 -m pipeline.run --workers 4` | stream `data/kpi_5min.csv` through 4 workers → `out/results.json` |
+| `python3 -m pipeline.run --workers 4 --rate 20000` | replay the file as a live feed at 20k rows/s; follow it on `GET /api/progress` |
+| `python3 -m unittest -v` | one test per rule (R1–R7) plus worker-count invariance |
+| `python3 tools/bench.py --workers 1 4 --runs 5` | rows/s with 1 and 4 workers |
+| `pip install pandas && python3 tools/verify_pandas.py` | independent recomputation of A1–A4 |
+| `node tools/check_browser_engine.js` | checks that the in-browser engine matches the Python output exactly |
 
-## How the pipeline works
+Input paths default to `data/`; override them with `--input --cells --maintenance --config --out`.
 
-```
-kpi_5min.csv ──line by line──► reader ──batches + watermark──► worker 0 … worker N-1 ──► merge ──► detect ──► out/results.json
-                               │ reads only ts + cell_id                (owns whole sites)                    out/cell_series.json
-                               │ drops rows > 2 h late (R2)
-                               └ routes by crc32(site) % N
-```
+**Deployed copy:** https://night-shift-handover.vercel.app redeploys on every push to `main`. The build (`vercel.json` → `tools/export_static.py`) runs the same streaming pipeline and pre-renders every API document to `public/api/*.json`; each still carries `handover_ref`. Live replay, uploads and the Rules panel all work there too, because they run in the browser. Only **Re-run pipeline** (the Python one) needs `python3 server.py`.
 
-1. **Reader** (main process). It reads one line at a time and splits off only `ts` and `cell_id`. Workers parse the rest. It tracks the newest interval seen. A row more than 2 hours (24 intervals) behind that is later than R2 allows, so it's counted and dropped (this feed has 0). The raw line goes to the worker that owns the site, in batches of 2000. Each batch carries a **watermark**: newest interval minus 2 h.
-2. **Workers** (separate processes). Each worker keeps open intervals in a dict and dedups them as rows arrive (R1, highest `ingest_seq` wins). Once the watermark passes an interval, no more rows can arrive for it, so the worker **finalises** it in time order:
-   - volume from the running counter (R3)
-   - down/up status (R4)
-   - extending or closing the cell's down run (R5)
-   - per-vendor PRB sums (R7)
+---
 
-   After that, only a compact per-cell timeline stays (one status byte plus volume, users, avail and PRB per interval). Raw rows are never kept. Peak buffered rows across all workers was **5,708** (2% of the file), and each worker's peak RSS is about 31 MB.
-3. **Partitioning by site, not cell.** All 3 cells of a tower live in the same worker, so site-level work stays local and routing stays stable.
-4. **Merge and detect** (main process). This step does the work that needs the whole network: merging overlapping runs into incidents, matching maintenance windows, finding sleeping cells, and building the status matrix for the map.
+## 🖥 The console
 
-### The rules as implemented
+One page in plain HTML, CSS and JS. No build step, no framework, no login.
 
-| Rule | Implementation |
+### Three data sources, one switch at the top
+
+| Source | What happens |
 |---|---|
-| R1 | Per (cell, interval) keep the row with the highest `ingest_seq`, whatever order the copies arrive in. |
-| R2 | Interval *t* is closed once a row for *t*+24 has been seen. Rows for closed intervals are dropped and counted (`too_late`). |
-| R3 | Volume = reading − previous clean reading of that cell in time order. If lower, volume = reading (restart). First reading = 0. Missing rows in between don't matter: the next delta covers the gap. 1 GB = 10⁹ bytes. |
-| R4 | Down only when `avail_sec == 0`. A partial `avail_sec` (1–299) is up. A missing row is "missing", never down. |
-| R5 | A run is 2+ **consecutive** down intervals. A missing row breaks a run, because the picture says a grey square is not an outage. Runs on the same site that share at least one interval are merged, transitively. Runs that only touch end to start are not merged. |
-| R6 | Maintenance `start_ist/end_ist` are converted from IST (UTC+5:30). An incident is planned if [first down interval start, last down interval end] lies inside one window for its site. |
-| R7 | Empty `prb_util` is left out. Vendors reporting a 0–1 fraction are scaled ×100 (see below). The mean is over all clean readings with a value. |
+| **📊 Pipeline results** | the document produced by the Python streaming pipeline, the measured one. **↻ Re-run pipeline** runs it again with the current `config.json`. |
+| **● Live replay** | the bundled `kpi_5min.csv` is streamed into the browser **as a live feed** and split across **Web Workers** by site, with the same R1–R7 logic. Each panel updates as intervals close. A red line marks the feed edge on the map, incidents flash into the table, and a toast announces each new outage or sleeping cell. Speed ranges from 1 interval/s (5 min per second) to max; you can pause or stop. |
+| **⬆ Your dataset** | drop your own `kpi_5min.csv` (and optionally `cells.csv` and `maintenance.csv`). Headers are checked, the time window is read from the file, and unknown cells are added with vendor `UNKNOWN`. Everything runs locally: **files never leave the browser**. |
 
-### Sleeping cells: method
+<img src="docs/live.png" alt="Live replay: the feed is half-way through 8 Dec, answers are provisional, toasts announce new incidents" width="900">
 
-A cell is a suspect when, for **at least 6 consecutive intervals (30 min)**, all of these hold:
+### Panels
 
-- it reports itself available (`avail_sec > 0`, so it isn't down), and
-- it carried **0 bytes** and had **0 connected users** (`rrc_conn`), and
-- on the other day, at the same time of day (±1 slot), the same cell averaged ≥ 50 MB and ≥ 5 users per interval. This is the "normally busy" test.
+- **Answers A1–A5** with context. During a live run they are marked *provisional*. After a run with changed rules, each tile shows its **difference from the reference**. **Copy answers** puts them on the clipboard for the submission form.
+- **What broke.** Last night vs the night before (click a card to filter), then the incident table: unplanned / planned / all filter, free-text search (`/`), IST ⇄ UTC, duration, cells down, and estimated GB not carried. Click a row to see the incident **cell by cell as 5-minute squares** with the maintenance window drawn in, which is the brief's picture 2. Single-interval blips and maintenance outcomes are listed separately.
+- **Network map.** Every cell × every 5-minute interval, grouped by cluster, coloured up / partial / missing / decommissioned / blip / unplanned / planned / sleeping, with approved windows as dashed boxes. Hover for detail; click to open. Below it, a **time scrubber** (▶ play, ← →) shows every site as a 3-cell tile at that moment.
+- **Traffic.** Network and per-vendor GB, hourly or per 5 min, with incident starts marked. **PRB by vendor** has a toggle that shows CHARLIE *as reported*, so the dictionary error is visible.
+- **Sleeping-cell suspects.** One evidence card per cell: silent stretch, users now vs usual, siblings on the same tower, and a "this day vs the other day" chart with the silence shaded.
+- **Data notes.** Every finding below, plus this run's rows/s, duplicates, late rows, restarts and peak memory.
+- **Handover note.** Ready-to-paste markdown for the next shift; copy or download it.
+- **⚙ Rules.** Every rule threshold as a form. **Run with these rules** re-streams the feed and shows a **reference vs this run** table of A1–A5. That is how the change request (A6/A7) is answered in the UI.
+- Keyboard: `←` `→` step, `space` play, `/` search, `t` time zone, `?` help, `Esc` close.
 
-Missing rows neither break nor extend a silent stretch. A cell that is quiet at the same time every day fails the "normally busy" test, so it's never flagged. Many cells go to 0 users overnight on both days, and none of them are flagged. The baseline is symmetric: each day is compared with the other, so the method doesn't assume which day has the problem.
-
-The result separates cleanly. The 5 suspects have silent stretches of **32–59 intervals** (2.7–4.9 h) in slots where they usually serve 24–75 users. No other cell has even 3 such intervals in a row. As further evidence, the console shows each suspect's sibling cells on the same tower carrying **0.96–1.05×** their usual traffic. The area wasn't empty; that one cell stopped serving while still claiming to be up.
-
-| Cell | Silent (IST, 8 Dec) | Minutes | Usual users | Usual GB in that window |
-|---|---|---|---|---|
-| MH5288-3 | 15:10–20:05 | 295 | 57.0 | 29.84 |
-| MH1453-3 | 16:55–21:25 | 270 | 51.7 | 19.23 |
-| MH6149-1 | 15:40–19:55 | 255 | 75.2 | 34.39 |
-| MH9970-2 | 16:20–19:20 | 180 | 23.9 | 5.93 |
-| MH7091-2 | 09:25–12:05 | 160 | 45.1 | 12.30 |
-
-## What I found wrong in the dictionary (the data wins)
-
-**R7 says "PRB is a percentage, 0 to 100". That's wrong for one vendor.** The per-vendor maximums over 48 h:
-
-| Vendor | Max `prb_util` | Mean | Reading |
-|---|---|---|---|
-| ALPHA | 99.5 | 42.18 | percent |
-| BRAVO | 99.5 | 42.09 | percent |
-| CHARLIE | **0.995** | **0.4215** | **fraction 0–1** |
-
-CHARLIE's numbers are the same distribution as the others divided by 100. The pipeline scales a vendor ×100 when it's listed in `config.json → prb_fraction_vendors` (CHARLIE), or when auto-detect finds its maximum reading ≤ 1.0. Mean PRB is **42.14%**; taking the dictionary literally would give 33.51%.
-
-Other things I checked and found consistent with the page:
-
-- **Duplicates.** 5,498 (cell, interval) pairs arrive twice. In 2,153 of them the copies disagree on `dl_bytes_total`, and the lower-`ingest_seq` copy is always ~1/1024 of the other (KiB, not bytes). R1 always keeps the byte value. A first-copy-wins pipeline would create about 2,000 fake counter restarts and inflate traffic badly.
-- **Late rows.** The latest row is 115 min behind the newest row seen, so it stays within R2's 2 hours. 0 rows are dropped.
-- **Maintenance windows really are IST.** All 5 site outages that overlap a window are fully inside it only after the −5:30 shift. Read as UTC, none would be. 4 windows (MH7766, MH4282, MH3421, MH4594) saw no outage.
-- **Decommissioned cells.** The 5 cells marked decommissioned send no rows after their `decommissioned_at`. The map shows that as "decommissioned", not "missing", and it's never an outage.
-- **Restarts.** There are 75 counter drops, all genuine: the following readings keep climbing from the low value. Most follow an outage. A few don't (for example, all 3 MH3944 cells at 14:50 UTC on 8 Dec).
-- **Missing readings.** 2,041 expected readings never arrived. They're grey on the map.
-
-## The console
-
-`python3 server.py` → http://localhost:8000
-
-- **Answer tiles** A1–A5, with context (traffic by vendor, PRB unscaled vs scaled).
-- **Last night vs the night before.** Two cards with unplanned and planned counts and the sites affected; click one to filter the table.
-- **What broke.** A table of incidents filterable by unplanned, planned or all, with free-text search. Times are in IST or UTC (toggle in the header), with duration, cells down and an estimate of the GB not carried (from the same cells' usual traffic at that time). Click a row to see the incident cell by cell as 5-minute squares, ±2 h around it, with the maintenance window drawn in. That's the same picture as the brief. It also lists single-interval blips, and the maintenance windows with whether work was actually seen.
-- **Network map.** Every cell × every 5-minute interval on a canvas, grouped by cluster. The colours are up, partial, missing, decommissioned, blip, unplanned, planned and sleeping. Approved windows are dashed boxes. "Problem cells only" zooms in on affected sites, and "All 480 cells" shows everything. Hover shows details; click opens a cell or incident.
-- **Time scrubber.** Play through the 48 h or use ← →. Every site is shown as a tile (3 cells each) at the selected moment, with live counts, network GB in that interval, and active incidents.
-- **Traffic.** Network and per-vendor GB at hourly or 5-minute resolution, with unplanned incident starts marked; click to jump the map there. PRB by vendor has a toggle that shows CHARLIE "as reported", so the dictionary problem is visible.
-- **Sleeping-cell cards.** Evidence numbers plus "this day vs the other day" traffic with the silent stretch shaded, and sibling behaviour. Near misses are listed too (none).
-- **Data notes and pipeline.** Every finding above, plus the run's rows/s, duplicates, late rows, restarts and peak memory.
-- **Handover note.** A ready-to-paste markdown summary for the next shift, with copy and download buttons.
-- **Re-run pipeline** button, so a `config.json` edit can be shown live.
+<img src="docs/sleeping.png" alt="Sleeping-cell cards with evidence and this-day vs other-day traffic" width="900">
 
 ### API
 
-Every JSON document includes `"handover_ref": "NOC-8239"`.
+Every JSON document includes **`"handover_ref": "NOC-8239"`**.
 
 | GET | Returns |
 |---|---|
 | `/api/summary` | window, answers, summary, perf, config |
 | `/api/answers` | A1–A5 |
-| `/api/incidents?planned=false&site=MH3207` | incidents (+ blips) |
+| `/api/incidents?planned=false&site=MH3207&night=08-09 Dec` | incidents (+ blips) |
 | `/api/maintenance` | windows and what happened in them |
 | `/api/sleeping` | suspects with evidence, near misses, method parameters |
 | `/api/timeline` | status matrix for the map |
@@ -206,9 +133,117 @@ Every JSON document includes `"handover_ref": "NOC-8239"`.
 | `/api/progress`, `/api/health`, `/api/results` | run progress, liveness, everything |
 | **POST** `/api/rerun?workers=4` | re-run the pipeline with the current `config.json` |
 
-## Configuration (for the change request)
+---
 
-Every rule threshold lives in `config.json`, so most change requests are a one-line edit followed by **Re-run pipeline**. No code changes are needed for these:
+## ⚙ The pipeline
+
+```mermaid
+flowchart LR
+    F[kpi_5min.csv<br/>278,401 rows] -->|one line at a time| R[Reader<br/>reads ts + cell_id only<br/>drops rows &gt; 2 h late R2<br/>routes by crc32 site % N]
+    R -->|batches + watermark| W0[Worker 0]
+    R -->|batches + watermark| W1[Worker 1]
+    R -->|batches + watermark| Wn[Worker N-1]
+    W0 & W1 & Wn -->|compact timelines| M[Merge + detect<br/>incidents R5/R6<br/>sleeping cells]
+    M --> O[(out/results.json)]
+    O --> S[server.py API] --> C[Console]
+```
+
+1. **Reader** (main process). It reads one line at a time and splits off only `ts` and `cell_id`; workers parse the rest. It tracks the newest interval seen. A row more than 2 h (24 intervals) behind that breaks the R2 promise, so it is counted and dropped (0 in this feed). Raw lines go to the worker that owns the site, in batches of 2,000. Each batch carries a **watermark**: newest interval minus 2 h. The queue is bounded, which gives backpressure.
+2. **Workers** (separate processes). Each worker dedups open intervals as rows arrive (R1). Once the watermark passes an interval, no row can still arrive for it, so the worker **finalises** it in time order: counter delta (R3), down/up (R4), extend or close the cell's down run (R5), per-vendor PRB sums (R7). Only a compact per-cell timeline survives; raw rows are never kept.
+3. **Partitioned by site, not cell.** The 3 cells of a tower live in the same worker, so site-level work stays local.
+4. **Merge + detect.** This step does the network-wide work: merging overlapping runs into incidents, matching maintenance windows, finding sleeping cells, and building the status matrix.
+
+**Memory:** peak **5,708 rows** buffered across all workers (2% of the file); worker peak RSS is about 31 MB.
+
+---
+
+## 📏 The rules as implemented
+
+| Rule | Implementation | Test |
+|---|---|---|
+| **R1** | Per (cell, interval), keep the row with the highest `ingest_seq`, whatever order the copies arrive in. | `test_r1_…` |
+| **R2** | Interval *t* is closed once a row for *t*+24 has been seen. Later rows for *t* are dropped and counted (`too_late`). | `test_r2_…` |
+| **R3** | Volume = reading − previous clean reading of that cell in time order. If lower, volume = reading (restart). First reading = 0. Missing rows in between don't matter: the next delta covers the gap. 1 GB = 10⁹ bytes. | `test_r3_…` |
+| **R4** | Down only when `avail_sec == 0`. A partial `avail_sec` (1–299) is up. A missing row is "missing", never down. | `test_r4_r5_…` |
+| **R5** | 2+ **consecutive** down intervals. A missing row breaks a run (a grey square is not an outage). Runs on one site that share an interval are merged, transitively. | `test_r5_…` |
+| **R6** | Maintenance `start_ist/end_ist` are converted from IST (UTC+5:30). Planned only if [first down, last down] lies fully inside one window for that site. | `test_r6_…` |
+| **R7** | Empty `prb_util` is left out. Vendors reporting a 0–1 fraction are scaled ×100. The mean is over all clean readings that have a value. | `test_r7_…` |
+
+<details>
+<summary><b>Brief checklist</b>: every line of the brief and where it is handled</summary>
+
+| The brief asks for | Where |
+|---|---|
+| Read `kpi_5min.csv` row by row as a live feed, don't load it all | `pipeline/run.py` reader + watermark; peak 5,708 rows buffered; `--rate`; live replay in the console |
+| More than one worker | `--workers N` processes partitioned by site; Web Workers in the browser |
+| R1–R7 | see the table above; one unit test each |
+| Picture 1: odometer counter | R3; 75 genuine restarts handled |
+| Picture 2: squares, site overlap, planned window, single red ≠ incident, grey ≠ outage | the incident drawer draws this picture; 12 blips listed separately |
+| Picture 3: available but no traffic when normally busy; quiet every day ≠ asleep | sleeping method compares with the same time on the other day |
+| Console: incidents, map of all cells over time, sleeping suspects with evidence | "What broke", "Network map" + scrubber, "Sleeping-cell suspects" |
+| No login screen | none |
+| README: receipt on line 1, how to run, dictionary error, what was cut, rows/s with 1 & 4 workers | this file |
+| Every JSON the API returns has `"handover_ref": "NOC-8239"` | `server.with_ref`, every static file, every browser-built document |
+| Public repo, commits every 30 min | git history |
+
+</details>
+
+---
+
+## ☾ Sleeping cells
+
+A cell is a suspect when, for **at least 6 consecutive intervals (30 min)**, all of these hold:
+
+1. it reports itself available (`avail_sec > 0`, so it isn't down), **and**
+2. it carried **0 bytes** with **0 connected users** (`rrc_conn`), **and**
+3. at the same time of day on the other day (±1 slot), the same cell averaged **≥ 50 MB and ≥ 5 users** per interval. This is the "normally busy" test.
+
+Missing rows neither break nor extend a silent stretch. A cell that is quiet at the same time every day fails test 3, so it is never flagged; many cells drop to 0 users overnight on both days, and none are. The baseline is symmetric (each day is compared with the other), so the method does not assume which day has the problem.
+
+The result separates cleanly. The 5 suspects are silent for **32–59 intervals** (2.7–4.9 h) in slots where they usually serve 24–75 users. **No other cell has even 3** such intervals in a row. Their sibling cells on the same tower carried **0.96–1.05×** their usual traffic, so the area wasn't empty: that one cell stopped serving while still claiming to be up.
+
+| Cell | Silent (IST, 8 Dec) | Minutes | Usual users | Usual GB in that window |
+|---|---|---|---|---|
+| MH5288-3 | 15:10–20:05 | 295 | 57.0 | 29.84 |
+| MH1453-3 | 16:55–21:25 | 270 | 51.7 | 19.23 |
+| MH6149-1 | 15:40–19:55 | 255 | 75.2 | 34.39 |
+| MH9970-2 | 16:20–19:20 | 180 | 23.9 | 5.93 |
+| MH7091-2 | 09:25–12:05 | 160 | 45.1 | 12.30 |
+
+---
+
+## ⚠ What the dictionary gets wrong
+
+> [!IMPORTANT]
+> **R7 says "PRB is a percentage, 0 to 100". For CHARLIE it is a 0–1 fraction.** The data wins.
+
+| Vendor | Max `prb_util` | Mean | Reading |
+|---|---|---|---|
+| ALPHA | 99.5 | 42.18 | percent |
+| BRAVO | 99.5 | 42.09 | percent |
+| CHARLIE | **0.995** | **0.4215** | **fraction 0–1** |
+
+CHARLIE has the same distribution as the others, divided by 100. The pipeline scales a vendor ×100 when it is listed in `config.json → prb_fraction_vendors`, or when auto-detect finds its maximum reading ≤ 1.0. Mean PRB is **42.14%**; taking the dictionary literally gives 33.51%. The console's PRB chart has an "as reported" toggle that shows the problem.
+
+**Other things I checked, all consistent with the page:**
+
+- **Duplicates.** 5,498 (cell, interval) pairs arrive twice. In 2,153 of them the copies disagree on `dl_bytes_total`, and the lower-`ingest_seq` copy is always about 1/1024 of the other (KiB, not bytes). R1 keeps the byte value. A first-copy-wins pipeline would create about 2,000 fake counter restarts.
+- **Late rows.** The latest row is 115 min behind the newest seen, within R2's 2 h, so 0 are dropped.
+- **Maintenance windows really are IST.** All 5 site outages that overlap a window fit fully inside it only after the −5:30 shift. Read as UTC, none would. 4 windows (MH7766, MH4282, MH3421, MH4594) saw no outage.
+- **Decommissioned cells.** The 5 cells marked decommissioned send nothing after `decommissioned_at`. They are shown as decommissioned, not missing, and never counted as an outage.
+- **Restarts.** 75 counter drops, all genuine: the readings after them keep climbing from the low value.
+- **Missing readings.** 2,041 expected readings never arrived. They are grey on the map, never "down".
+
+---
+
+## 🔁 Change request
+
+> **Status:** _not yet received. When it arrives I'll record here what changed, the commit, and A6/A7._
+
+Every rule threshold lives in **`config.json`**, so most change requests need no code change. There are two ways to apply one:
+
+1. **In the console:** open **⚙ Rules**, change the value, and press **Run with these rules**. The table shows *reference vs this run* for A1–A5 (that is A6 and A7), and **Copy as JSON** gives the exact keys to paste into `config.json`.
+2. **In the pipeline:** edit `config.json`, then run `python3 -m pipeline.run --workers 4` (or press ↻ Re-run pipeline).
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -218,49 +253,60 @@ Every rule threshold lives in `config.json`, so most change requests are a one-l
 | `min_down_intervals` | 2 | R5 run length |
 | `missing_row_breaks_run` | true | whether a grey square splits a run |
 | `merge_overlapping_on_site` | true | R5 site merge |
-| `maintenance_tz_offset_min` | 330 | IST |
-| `maintenance_pad_before_min` / `_after_min` | 0 | widen windows (grace periods) |
+| `maintenance_tz_offset_min` | 330 | window time zone (IST) |
+| `maintenance_pad_before_min` / `_after_min` | 0 | grace periods around windows |
 | `prb_fraction_vendors`, `prb_auto_detect_fraction` | ["CHARLIE"], true | R7 scaling |
+| `night_start_hour_local`, `night_end_hour_local` | 18, 6 | what "last night" means |
 | `sleeping.*` | see file | sleeping-cell thresholds |
 
-**Change request:** _not yet received. When it arrives I'll record here what changed, the commit, and A6/A7._
+For example, `min_down_intervals: 3` gives A3 = 17 (−5), the same in the browser and in Python.
 
-## Rows per second
+---
 
-From `python3 tools/bench.py`: median of 5 runs, 278,401 rows, on a 4-vCPU cloud container. The time covers the reader plus workers, from the first line read until every worker has finished.
+## ⚡ Rows per second
+
+**Python pipeline** (the measured one), from `python3 tools/bench.py`: median of 5 runs, 278,401 rows, 4-vCPU cloud container. The time runs from the first line read until every worker has finished.
 
 | Workers | Rows / s | Ingest seconds |
 |---|---|---|
-| 1 | **303,302** | 0.918 |
+| **1** | **303,302** | 0.918 |
 | 2 | 427,355 | 0.651 |
-| 4 | **592,770** | 0.470 |
+| **4** | **592,770** | 0.470 |
 
-Scaling is sub-linear. With 4 workers on 4 CPUs, the single reader process (line reading, routing, pickling batches) becomes the bottleneck, and the reader plus 4 workers share 4 cores. Detection and output take a further ~0.7 s.
+Scaling is sub-linear. With 4 workers on 4 CPUs, the single reader (reading lines, routing, pickling batches) becomes the bottleneck, and the reader plus 4 workers share 4 cores. Detection and output add about 0.7 s.
 
-## What I cut and what I'd do next
+**In-browser engine** (an extra, not the graded pipeline): Chromium on the same machine, max-speed replay, 3 runs each. 1 Web Worker: 367k–413k rows/s; 4 Web Workers: 437k–507k rows/s.
 
-- **No real arrival clock.** The feed has no arrival timestamp, so "late" is measured against the newest interval seen so far, which is the only clock the data offers.
-- **The console doesn't update during ingest.** It reads the finished result. `--rate` and `/api/progress` replay the feed live, but the map only refreshes when the run finishes. Next step: workers emit a snapshot each time the watermark moves.
-- **Single reader.** A second level of parallelism (several readers on byte ranges) would raise throughput, but it would break the "in the order they arrived" semantics the watermark relies on, so I kept one reader.
+---
+
+## ✂ What I cut
+
+- **No real arrival clock.** The feed has no arrival timestamp, so "late" is measured against the newest interval seen so far, the only clock the data offers.
+- **Single reader.** Several readers on byte ranges would raise throughput, but they would break the "in the order they arrived" semantics the watermark relies on.
+- **Two engines.** The live console runs a JavaScript twin of the Python engine, because a static deploy cannot run Python processes. Keeping two copies in step is a real cost; `tools/check_browser_engine.js` compares them field by field so drift is caught.
 - **No geographic map.** `cells.csv` has no coordinates, so the "map" is a cell × time matrix plus a cluster/site tile view at a chosen instant.
-- **Sleeping-cell baseline.** It uses only the other day of the 48 h. With more history it should use a per-weekday median.
-- **No database or persistence** beyond `out/*.json`, and no auth, by design.
+- **Sleeping baseline** uses only the other day of the 48 h. With more history it should use a per-weekday median.
+- **No database or auth**, by design; results are files in `out/`.
 
-## Layout
+---
+
+## 🗂 Layout
 
 ```
-pipeline/run.py       reader, routing, watermark, output (CLI)
-pipeline/worker.py    per-site worker: R1-R5, R7 sums, compact timelines
-pipeline/detect.py    incidents (R5/R6), sleeping cells, PRB scaling, status matrix
-pipeline/handover.py  markdown handover note
-pipeline/common.py    config, reference data, time helpers
-server.py             JSON API + static console (stdlib http.server)
-console/              index.html, app.js, style.css
-tests/test_rules.py   one test per rule on a hand-made feed + worker-count invariance
-tools/verify_pandas.py  independent recomputation of A1-A4
-tools/bench.py        rows/s with 1/2/4 workers
-tools/export_static.py  static build of console + API for Vercel
-vercel.json           Vercel build + /api rewrites
-config.json           every rule threshold
-data/                 kpi_5min.csv, cells.csv, maintenance.csv
+pipeline/run.py          reader, routing, watermark, output (CLI)
+pipeline/worker.py       per-site worker: R1–R5, R7 sums, compact timelines
+pipeline/detect.py       incidents (R5/R6), sleeping cells, PRB scaling, status matrix
+pipeline/handover.py     markdown handover note
+pipeline/common.py       config, reference data, time helpers
+server.py                JSON API + console + bundled data (stdlib http.server)
+console/                 index.html, app.js, style.css
+console/engine/          core.js (rules engine), worker.js (Web Worker), runner.js (live feed)
+tests/test_rules.py      one test per rule + worker-count invariance
+tools/verify_pandas.py   independent recomputation of A1–A4
+tools/check_browser_engine.js  browser engine vs Python, field by field
+tools/bench.py           rows/s with 1/2/4 workers
+tools/export_static.py   static build for Vercel
+config.json              every rule threshold
+data/                    kpi_5min.csv, cells.csv, maintenance.csv
+docs/                    screenshots
 ```

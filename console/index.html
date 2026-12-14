@@ -3,50 +3,103 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Night Shift Handover Console</title>
+<title>Night Shift Handover · NOC console</title>
+<meta name="description" content="Streaming pipeline + console: incidents, traffic and sleeping cells for a 480-cell mobile network.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23222'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='%239887ef'>☾</text></svg>">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
   <div class="brand">
-    <div class="logo" aria-hidden="true">◐</div>
+    <div class="logo" aria-hidden="true">☾</div>
     <div>
       <h1>Night Shift Handover</h1>
       <div class="sub" id="sub">loading…</div>
     </div>
   </div>
-  <nav class="jump">
+  <nav class="jump" id="jump" aria-label="Sections">
+    <a href="#overview">Overview</a>
     <a href="#broke">What broke</a>
     <a href="#map">Network map</a>
     <a href="#traffic">Traffic</a>
     <a href="#sleeping">Sleeping cells</a>
     <a href="#quality">Data notes</a>
-    <a href="#handover">Handover note</a>
+    <a href="#handover">Handover</a>
   </nav>
   <div class="actions">
-    <span class="ref" id="ref"></span>
-    <label class="tz">Times in
-      <select id="tz"><option value="ist">IST</option><option value="utc">UTC</option></select>
+    <span class="ref" id="ref" title="handover_ref carried by every API document">NOC-8239</span>
+    <label class="tz">
+      <select id="tz" aria-label="Time zone"><option value="ist">IST</option><option value="utc">UTC</option></select>
     </label>
-    <button id="rerun" title="Re-run the streaming pipeline with config.json">Re-run pipeline</button>
+    <button class="btn ghost" id="rulesBtn" title="Change the rules (change request) and re-run in the browser">⚙ Rules</button>
+    <button class="btn ghost" id="helpBtn" title="Keyboard shortcuts" aria-label="Help">?</button>
   </div>
 </header>
 
+<section class="sourcebar" id="sourcebar" aria-label="Data source">
+  <div class="seg" role="tablist" id="modeSeg">
+    <button role="tab" data-mode="results" class="on" title="Answers computed by the Python streaming pipeline">📊 Pipeline results</button>
+    <button role="tab" data-mode="live" title="Stream the feed through Web Workers in your browser and watch it arrive">● Live replay</button>
+    <button role="tab" data-mode="upload" title="Run your own kpi_5min.csv, cells.csv and maintenance.csv">⬆ Your dataset</button>
+  </div>
+
+  <div class="srcctl" id="ctlResults">
+    <span class="muted" id="resultsInfo"></span>
+    <button class="btn" id="rerun" title="Re-run the Python pipeline with config.json">↻ Re-run pipeline</button>
+  </div>
+
+  <div class="srcctl" id="ctlLive" hidden>
+    <label>Speed
+      <select id="speed">
+        <option value="1">1 interval / s (5 min of feed per second)</option>
+        <option value="6" selected>6 intervals / s (30 min/s)</option>
+        <option value="24">24 intervals / s (2 h/s)</option>
+        <option value="96">96 intervals / s (8 h/s)</option>
+        <option value="0">Max speed</option>
+      </select>
+    </label>
+    <label>Workers <select id="workers"><option>1</option><option>2</option><option selected>4</option><option>8</option></select></label>
+    <button class="btn primary" id="liveStart">▶ Start</button>
+    <button class="btn" id="livePause" disabled>❚❚ Pause</button>
+    <button class="btn" id="liveStop" disabled>■ Stop</button>
+  </div>
+
+  <div class="srcctl" id="ctlUpload" hidden>
+    <button class="btn primary" id="openUpload">Choose files…</button>
+    <span class="muted" id="uploadInfo">Drop your three CSV files to run them through the same pipeline in your browser.</span>
+  </div>
+
+  <div class="runstate">
+    <span class="pill" id="statePill"><i></i><b id="stateText">Ready</b></span>
+    <div class="prog" title="Feed progress"><div id="progBar"></div></div>
+    <span class="mono muted" id="progText"></span>
+  </div>
+</section>
+
 <main>
-  <section class="answers" id="answers" aria-label="Answers"></section>
+  <section id="overview" aria-label="Answers">
+    <div class="answers-head">
+      <h2>Answers</h2>
+      <div class="filters">
+        <span class="muted small" id="engineNote"></span>
+        <button class="chip" id="copyAnswers" title="Copy A1–A5 for the submission form">⧉ Copy answers</button>
+      </div>
+    </div>
+    <div class="answers" id="answers"></div>
+  </section>
 
   <section class="panel" id="broke">
     <div class="panel-head">
-      <h2>What broke</h2>
+      <h2><span class="h-ico">⚡</span>What broke</h2>
       <div class="filters" id="incFilters">
         <button data-f="unplanned" class="chip on">Unplanned</button>
         <button data-f="planned" class="chip">Planned</button>
         <button data-f="all" class="chip">All</button>
         <select id="nightSel" aria-label="Night"></select>
-        <input id="incSearch" type="search" placeholder="Filter site, cell, vendor…">
+        <input id="incSearch" type="search" placeholder="Filter site, cell, vendor…  ( / )">
       </div>
     </div>
-    <p class="hint">2+ consecutive intervals with <code>avail_sec = 0</code> on a cell; overlapping runs on one site are one incident; planned when fully inside the site's approved window (IST). Click a row for the cell-by-cell picture.</p>
+    <p class="hint">2+ consecutive intervals with <code>avail_sec = 0</code> on a cell; overlapping runs on one site are one incident; planned when fully inside the site's approved window. Click a row for the cell-by-cell picture.</p>
     <div class="nights" id="nights"></div>
     <div class="tablewrap"><table id="incTable"></table></div>
     <details class="sub-details"><summary id="blipSummary">Single-interval blips</summary><div id="blips" class="blips"></div></details>
@@ -56,16 +109,15 @@
 
   <section class="panel" id="map">
     <div class="panel-head">
-      <h2>Network map · all cells over 48 h</h2>
+      <h2><span class="h-ico">▦</span>Network map · all cells over time</h2>
       <div class="filters">
-        <button class="chip on" id="onlyProblems" aria-pressed="true">Problem cells only</button>
-        <button class="chip" id="allCells" aria-pressed="false">All 480 cells</button>
+        <button class="chip on" id="onlyProblems">Problem sites</button>
+        <button class="chip" id="allCells">All cells</button>
+        <label class="toggle"><input type="checkbox" id="follow" checked> follow live edge</label>
       </div>
     </div>
     <div class="legend" id="legend"></div>
-    <div class="heat-wrap">
-      <canvas id="heat" aria-label="Status of every cell for every 5 minute interval"></canvas>
-    </div>
+    <div class="heat-wrap"><canvas id="heat" aria-label="Status of every cell for every 5 minute interval"></canvas></div>
     <div class="scrub">
       <button id="play" class="chip" aria-label="Play">▶ Play</button>
       <input type="range" id="slider" min="0" max="575" value="0" aria-label="Time">
@@ -79,7 +131,7 @@
 
   <section class="panel" id="traffic">
     <div class="panel-head">
-      <h2>Traffic carried</h2>
+      <h2><span class="h-ico">∿</span>Traffic carried</h2>
       <div class="filters" id="trafficRes">
         <button class="chip" data-r="1">5 min</button>
         <button class="chip on" data-r="12">Hourly</button>
@@ -89,20 +141,20 @@
     <div id="trafficChart" class="chart"></div>
     <div class="panel-head small">
       <h3>PRB utilisation by vendor (%)</h3>
-      <label class="toggle"><input type="checkbox" id="rawPrb"> show CHARLIE as reported (0–1)</label>
+      <label class="toggle"><input type="checkbox" id="rawPrb"> show fraction vendors as reported (0–1)</label>
     </div>
     <div id="prbChart" class="chart"></div>
   </section>
 
   <section class="panel" id="sleeping">
-    <div class="panel-head"><h2>Sleeping-cell suspects</h2></div>
+    <div class="panel-head"><h2><span class="h-ico">☾</span>Sleeping-cell suspects</h2></div>
     <p class="hint" id="sleepMethod"></p>
     <div class="cards" id="sleepCards"></div>
     <details class="sub-details"><summary>Near misses (shorter silent stretches)</summary><div id="near"></div></details>
   </section>
 
   <section class="panel" id="quality">
-    <div class="panel-head"><h2>Data notes &amp; pipeline</h2></div>
+    <div class="panel-head"><h2><span class="h-ico">✓</span>Data notes &amp; pipeline</h2></div>
     <div class="grid2">
       <div id="findings"></div>
       <div id="perf"></div>
@@ -111,21 +163,73 @@
 
   <section class="panel" id="handover">
     <div class="panel-head">
-      <h2>Handover note</h2>
+      <h2><span class="h-ico">✎</span>Handover note</h2>
       <div class="filters">
-        <button class="chip" id="copyNote">Copy</button>
-        <button class="chip" id="dlNote">Download .md</button>
+        <button class="chip" id="copyNote">⧉ Copy</button>
+        <button class="chip" id="dlNote">⤓ Download .md</button>
       </div>
     </div>
     <pre id="note" class="note"></pre>
   </section>
+  <footer class="foot">Night Shift Handover · <span class="mono">NOC-8239</span> · Python streaming pipeline + in-browser Web Worker twin · <a href="/api/summary" target="_blank" rel="noopener">JSON API</a></footer>
 </main>
 
 <aside id="drawer" class="drawer" aria-hidden="true">
-  <div class="drawer-head"><h2 id="drawerTitle"></h2><button id="drawerClose" aria-label="Close">✕</button></div>
+  <div class="drawer-head"><h2 id="drawerTitle"></h2><button id="drawerClose" class="iconbtn" aria-label="Close">✕</button></div>
   <div id="drawerBody"></div>
 </aside>
+
+<aside id="rules" class="drawer" aria-hidden="true" aria-label="Rules">
+  <div class="drawer-head"><h2>⚙ Rules &amp; change request</h2><button class="iconbtn" data-close="rules" aria-label="Close">✕</button></div>
+  <p class="hint">Every rule the pipeline applies, from <code>config.json</code>. Change any of them and run the feed again in your browser; the table compares the new answers with the Python reference run (that is your A6 / A7 after a change request). To make a change permanent, put the same values in <code>config.json</code> and re-run the Python pipeline.</p>
+  <form id="rulesForm" class="rules"></form>
+  <div class="rules-actions">
+    <button class="btn primary" id="rulesRun">▶ Run with these rules</button>
+    <button class="btn" id="rulesReset">Reset to config.json</button>
+    <button class="btn ghost" id="rulesCopy" title="Copy the changed keys as JSON for config.json">⧉ Copy as JSON</button>
+  </div>
+  <h3>Reference vs this run</h3>
+  <div id="rulesCompare" class="tablewrap"></div>
+</aside>
+
+<div id="uploadModal" class="modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="upTitle">
+    <div class="drawer-head"><h2 id="upTitle">⬆ Run your own dataset</h2><button class="iconbtn" data-close="upload" aria-label="Close">✕</button></div>
+    <p class="hint">Files never leave your browser. The feed is streamed line by line through Web Workers with the same rules as the Python pipeline; the time window is taken from the file.</p>
+    <div class="drops">
+      <label class="drop" data-kind="kpi"><input type="file" accept=".csv,text/csv" hidden>
+        <b>kpi_5min.csv</b><span class="req">required</span><small>ingest_seq, ts, cell_id, dl_bytes_total, prb_util, rrc_conn, avail_sec …</small><em>drop or click</em></label>
+      <label class="drop" data-kind="cells"><input type="file" accept=".csv,text/csv" hidden>
+        <b>cells.csv</b><span class="opt">optional</span><small>cell_id, site_id, cluster, vendor, band_mhz, status, decommissioned_at</small><em>bundled file if empty</em></label>
+      <label class="drop" data-kind="maint"><input type="file" accept=".csv,text/csv" hidden>
+        <b>maintenance.csv</b><span class="opt">optional</span><small>ticket, site_id, activity, start_ist, end_ist</small><em>bundled file if empty</em></label>
+    </div>
+    <div class="up-opts">
+      <label>Replay <select id="upSpeed"><option value="0" selected>Max speed</option><option value="6">6 intervals / s</option><option value="24">24 intervals / s</option></select></label>
+      <label>Workers <select id="upWorkers"><option>1</option><option>2</option><option selected>4</option><option>8</option></select></label>
+      <span class="muted small" id="upMsg"></span>
+    </div>
+    <div class="rules-actions"><button class="btn primary" id="upRun" disabled>▶ Run my dataset</button></div>
+  </div>
+</div>
+
+<div id="help" class="modal" hidden>
+  <div class="modal-card small-card">
+    <div class="drawer-head"><h2>Shortcuts</h2><button class="iconbtn" data-close="help" aria-label="Close">✕</button></div>
+    <div class="kv">
+      <div><span>Step time on the map</span><span class="mono">← →</span></div>
+      <div><span>Play / pause the map</span><span class="mono">space</span></div>
+      <div><span>Search incidents</span><span class="mono">/</span></div>
+      <div><span>Close panels</span><span class="mono">Esc</span></div>
+      <div><span>Toggle IST / UTC</span><span class="mono">t</span></div>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
 <div id="tip" class="tip" role="tooltip"></div>
+<script src="engine/core.js"></script>
+<script src="engine/runner.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
