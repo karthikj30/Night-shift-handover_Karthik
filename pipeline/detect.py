@@ -467,6 +467,145 @@ def build_impact_summary(cfg, incidents, sleeping, quality_report):
     }
 
 
+def build_incident_patterns_and_lifecycle(cfg, cells_meta, incidents, blips, mw, sleeping, missing):
+    """Deterministic pattern grouping (fingerprints, vendor/cluster concentrations,
+    repeat-offender sites) and Prometheus-style alert lifecycle / noise suppression."""
+    by_fp = defaultdict(int)
+    by_vendor = {}
+    by_cluster = {}
+    by_site = {}
+
+    for m in cells_meta.values():
+        by_vendor.setdefault(m["vendor"], {"unplanned": 0, "planned": 0, "minutes_down": 0})
+        by_cluster.setdefault(m["cluster"], {"unplanned": 0, "planned": 0, "sleeping": 0})
+        by_site.setdefault(m["site_id"], {
+            "site_id": m["site_id"], "cluster": m["cluster"], "vendor": m["vendor"],
+            "unplanned_incidents": 0, "planned_incidents": 0, "blips": 0, "sleeping_cells": 0,
+            "total_events": 0,
+        })
+
+    for inc in incidents:
+        by_fp[inc.get("fingerprint", "unknown")] += 1
+        v = by_vendor.setdefault(inc["vendor"], {"unplanned": 0, "planned": 0, "minutes_down": 0})
+        c = by_cluster.setdefault(inc["cluster"], {"unplanned": 0, "planned": 0, "sleeping": 0})
+        s = by_site[inc["site_id"]]
+        if inc["planned"]:
+            v["planned"] += 1
+            c["planned"] += 1
+            s["planned_incidents"] += 1
+        else:
+            v["unplanned"] += 1
+            v["minutes_down"] += inc["duration_min"]
+            c["unplanned"] += 1
+            s["unplanned_incidents"] += 1
+            s["total_events"] += 1
+
+    for b in blips:
+        s = by_site.get(b["site_id"])
+        if s:
+            s["blips"] += 1
+            s["total_events"] += 1
+
+    for sl in sleeping:
+        by_cluster[sl["cluster"]]["sleeping"] += 1
+        s = by_site.get(sl["site_id"])
+        if s:
+            s["sleeping_cells"] += 1
+            s["total_events"] += 1
+
+    repeat_sites = sorted(
+        [s for s in by_site.values() if s["total_events"] >= 2],
+        key=lambda x: (-x["unplanned_incidents"], -x["total_events"], x["site_id"]),
+    )[:15]
+
+    unplanned_cnt = sum(1 for i in incidents if not i["planned"])
+    planned_cnt = len(incidents) - unplanned_cnt
+    unused_mw = sum(1 for m in mw if not m["incidents"])
+
+    return {
+        "patterns": {
+            "by_fingerprint": dict(sorted(by_fp.items())),
+            "by_vendor": dict(sorted(by_vendor.items())),
+            "by_cluster": dict(sorted(by_cluster.items())),
+            "repeat_offender_sites": repeat_sites,
+            "note": "Deterministic signature grouping over the 48h window; multi-week history is required for ML clustering (DBSCAN).",
+        },
+        "alert_lifecycle": {
+            "min_down_intervals": cfg["min_down_intervals"],
+            "firing_unplanned": unplanned_cnt,
+            "firing_sleeping": len(sleeping),
+            "suppressed_blips": len(blips),
+            "suppressed_planned_maintenance": planned_cnt,
+            "unused_maintenance_windows": unused_mw,
+            "missing_separated_from_outages": missing,
+            "noise_reduction_note": (
+                f"{len(blips)} transient 1-{max(1, cfg['min_down_intervals'] - 1)}-interval down run(s) suppressed below "
+                f"min_down_intervals={cfg['min_down_intervals']}; {planned_cnt} outage(s) classified as planned inside IST windows; "
+                f"{missing} missing interval(s) separated from outages (R4)."
+            ),
+        },
+    }
+
+
+def build_site_topology(doc, site_id):
+    """Co-located cell & cluster peer topology derived from canonical results."""
+    site_cells = [c for c in doc.get("cells", []) if c["site_id"] == site_id]
+    if not site_cells:
+        return None
+    cluster = site_cells[0]["cluster"]
+    vendor = site_cells[0]["vendor"]
+    q_map = {c["cell_id"]: c for c in (doc.get("quality", {}).get("cell_profiles", {}).get("cells") or [])}
+    sleep_set = {s["cell_id"]: s for s in doc.get("sleeping", [])}
+    site_inc = [i for i in doc.get("incidents", []) if i["site_id"] == site_id]
+    site_mw = [m for m in doc.get("maintenance", []) if m["site_id"] == site_id]
+    site_blips = [b for b in doc.get("blips", []) if b["site_id"] == site_id]
+
+    peers_by_site = {}
+    for c in doc.get("cells", []):
+        if c["cluster"] == cluster and c["site_id"] != site_id:
+            peers_by_site.setdefault(c["site_id"], {"site_id": c["site_id"], "vendor": c["vendor"], "cells": 0, "unplanned_incidents": 0, "planned_incidents": 0, "sleeping_cells": 0})
+            peers_by_site[c["site_id"]]["cells"] += 1
+    for i in doc.get("incidents", []):
+        if i["cluster"] == cluster and i["site_id"] in peers_by_site:
+            peers_by_site[i["site_id"]]["planned_incidents" if i["planned"] else "unplanned_incidents"] += 1
+    for s in doc.get("sleeping", []):
+        if s["cluster"] == cluster and s["site_id"] in peers_by_site:
+            peers_by_site[s["site_id"]]["sleeping_cells"] += 1
+
+    return {
+        "site_id": site_id,
+        "cluster": cluster,
+        "vendor": vendor,
+        "cells": [
+            {
+                "cell_id": c["cell_id"],
+                "band_mhz": c["band_mhz"],
+                "status": c["status"],
+                "decommissioned_at": c["decommissioned_at"],
+                "quality_score": q_map[c["cell_id"]]["quality_score"] if c["cell_id"] in q_map else None,
+                "sleeping": c["cell_id"] in sleep_set,
+                "incidents": [i["id"] for i in site_inc if c["cell_id"] in i["cells"]],
+            }
+            for c in sorted(site_cells, key=lambda x: x["cell_id"])
+        ],
+        "incidents": [
+            {
+                "id": i["id"], "severity": i.get("severity"), "fingerprint": i.get("fingerprint"),
+                "planned": i["planned"], "start_ist": i["start_ist"], "end_ist": i["end_ist"],
+                "duration_min": i["duration_min"], "cells": i["cells"],
+                "sibling_context": (i.get("evidence_pack") or {}).get("sibling_context"),
+            }
+            for i in site_inc
+        ],
+        "maintenance": site_mw,
+        "blips": site_blips,
+        "cluster_peers": sorted(peers_by_site.values(), key=lambda x: (-x["unplanned_incidents"], -x["sleeping_cells"], x["site_id"])),
+        "limitations": [
+            "Radio neighbour adjacency lists and geographic coordinates are absent from cells.csv; topology reflects tower co-location (site_id) and cluster grouping only.",
+        ],
+    }
+
+
 def build_status_matrix(cfg, cells_meta, cell_series, incidents, sleeping):
     n = cfg["num_intervals"]
     rows = {}

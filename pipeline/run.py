@@ -19,8 +19,8 @@ import zlib
 from datetime import datetime, timezone
 
 from .common import ROOT, IntervalIndex, iso, iv_to_utc, load_cells, load_config, load_maintenance, site_of
-from .detect import (HANDOVER_REF, night_of, build_impact_summary, build_status_matrix, find_incidents, find_sleeping,
-                     merge_worker_results, prb_scales)
+from .detect import (HANDOVER_REF, night_of, build_impact_summary, build_incident_patterns_and_lifecycle,
+                     build_status_matrix, find_incidents, find_sleeping, merge_worker_results, prb_scales)
 from .quality import build_cell_quality_profiles, build_multi_kpi_screening
 from .worker import worker_main
 
@@ -198,6 +198,7 @@ def run(args):
         else:
             expected += n
     missing = expected - stats["clean"]
+    lifecycle_patterns = build_incident_patterns_and_lifecycle(cfg, cells, incidents, blips, mw, sleeping, missing)
 
     unplanned = [i for i in incidents if not i["planned"]]
     cover = {}                                  # night label -> intervals of it inside the feed
@@ -281,6 +282,8 @@ def run(args):
         "quality": {"stats": stats, "prb_scales": scales, "findings": findings,
                     "cell_profiles": quality_cells, "multi_kpi": multi_kpi},
         "impact": impact,
+        "incident_patterns": lifecycle_patterns["patterns"],
+        "alert_lifecycle": lifecycle_patterns["alert_lifecycle"],
         "config": {k: v for k, v in cfg.items() if not k.startswith("_")},
         "change_request": {"late_files": [os.path.basename(p) for p in late_paths],
                            "overrides": args.set or [],

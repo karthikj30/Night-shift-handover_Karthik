@@ -593,6 +593,7 @@
         .map((s) => ({ cell_id: s.cell_id, site_id: s.site_id, silent_minutes: s.silent_minutes, usual_traffic_gb: s.usual_traffic_gb, usual_rrc_avg: s.usual_rrc_avg })),
     };
 
+    const lifecyclePatterns = buildIncidentPatternsAndLifecycle(cfg, cells, incidents, blips, mw, sleeping, missing);
     const elapsed = ctx.elapsed || 0;
     const doc = {
       handover_ref: HANDOVER_REF, generated_at: isoUtc(Date.now()), engine: 'browser', live, edge,
@@ -608,6 +609,8 @@
         detect_seconds: 0, batch_size: ctx.batch, engine: 'browser (Web Workers)' },
       quality: { stats: st, prb_scales: scales, findings, cell_profiles: qualityCells, multi_kpi: multiKpi },
       impact,
+      incident_patterns: lifecyclePatterns.patterns,
+      alert_lifecycle: lifecyclePatterns.alert_lifecycle,
       change_request: ctx.changeRequest ? { ...ctx.changeRequest, late_rows: st.late_rows, late_filled: st.late_filled, late_replaced: st.late_replaced,
         late_ignored: st.late_ignored, late_cells: st.late_cells, late_into_open_intervals: st.late_open } : null,
       config: cfg, incidents, maintenance: mw, blips, sleeping, sleeping_near_misses: near.slice(0, 15).map((r) => { const x = { ...r }; return x; }),
@@ -617,6 +620,43 @@
     };
     doc.perf.detect_seconds = rN(((typeof performance !== 'undefined' ? performance : Date).now() - t0) / 1000, 3);
     return doc;
+  }
+
+  function buildIncidentPatternsAndLifecycle(cfg, cells, incidents, blips, mw, sleeping, missing) {
+    const byFp = {}, byVendor = {}, byCluster = {}, bySite = {};
+    cells.forEach((m) => {
+      if (!byVendor[m.vendor]) byVendor[m.vendor] = { unplanned: 0, planned: 0, minutes_down: 0 };
+      if (!byCluster[m.cluster]) byCluster[m.cluster] = { unplanned: 0, planned: 0, sleeping: 0 };
+      if (!bySite[m.site_id]) bySite[m.site_id] = { site_id: m.site_id, cluster: m.cluster, vendor: m.vendor, unplanned_incidents: 0, planned_incidents: 0, blips: 0, sleeping_cells: 0, total_events: 0 };
+    });
+    incidents.forEach((inc) => {
+      const fp = inc.fingerprint || 'unknown';
+      byFp[fp] = (byFp[fp] || 0) + 1;
+      const v = byVendor[inc.vendor] || (byVendor[inc.vendor] = { unplanned: 0, planned: 0, minutes_down: 0 });
+      const c = byCluster[inc.cluster] || (byCluster[inc.cluster] = { unplanned: 0, planned: 0, sleeping: 0 });
+      const s = bySite[inc.site_id];
+      if (inc.planned) { v.planned++; c.planned++; if (s) s.planned_incidents++; }
+      else { v.unplanned++; v.minutes_down += inc.duration_min; c.unplanned++; if (s) { s.unplanned_incidents++; s.total_events++; } }
+    });
+    blips.forEach((b) => { const s = bySite[b.site_id]; if (s) { s.blips++; s.total_events++; } });
+    sleeping.forEach((sl) => { if (byCluster[sl.cluster]) byCluster[sl.cluster].sleeping++; const s = bySite[sl.site_id]; if (s) { s.sleeping_cells++; s.total_events++; } });
+    const repeatSites = Object.values(bySite).filter((s) => s.total_events >= 2)
+      .sort((a, b) => b.unplanned_incidents - a.unplanned_incidents || b.total_events - a.total_events || (a.site_id < b.site_id ? -1 : 1)).slice(0, 15);
+    const unplannedCnt = incidents.filter((i) => !i.planned).length, plannedCnt = incidents.length - unplannedCnt;
+    const unusedMw = mw.filter((m) => !m.incidents.length).length;
+    const sortObj = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
+    return {
+      patterns: {
+        by_fingerprint: sortObj(byFp), by_vendor: sortObj(byVendor), by_cluster: sortObj(byCluster), repeat_offender_sites: repeatSites,
+        note: 'Deterministic signature grouping over the 48h window; multi-week history is required for ML clustering (DBSCAN).',
+      },
+      alert_lifecycle: {
+        min_down_intervals: cfg.min_down_intervals, firing_unplanned: unplannedCnt, firing_sleeping: sleeping.length,
+        suppressed_blips: blips.length, suppressed_planned_maintenance: plannedCnt, unused_maintenance_windows: unusedMw,
+        missing_separated_from_outages: missing,
+        noise_reduction_note: `${blips.length} transient 1-${Math.max(1, cfg.min_down_intervals - 1)}-interval down run(s) suppressed below min_down_intervals=${cfg.min_down_intervals}; ${plannedCnt} outage(s) classified as planned inside IST windows; ${missing} missing interval(s) separated from outages (R4).`,
+      },
+    };
   }
 
   function cellDetail(doc, store, cid) {

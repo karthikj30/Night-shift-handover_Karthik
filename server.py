@@ -17,10 +17,14 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
-from pipeline.detect import HANDOVER_REF  # noqa: E402
+from pipeline import copilot as pipeline_copilot  # noqa: E402
+from pipeline.detect import HANDOVER_REF, build_site_topology  # noqa: E402
 from pipeline.handover import handover_markdown  # noqa: E402
 from pipeline import replay as pipeline_replay  # noqa: E402
 from pipeline import run as pipeline_run  # noqa: E402
+
+ROOT_DOTENV = os.path.join(ROOT, ".env")
+pipeline_copilot.load_dotenv(ROOT_DOTENV)
 
 OUT = os.path.join(ROOT, "out")
 CONSOLE = os.path.join(ROOT, "console")
@@ -148,6 +152,16 @@ def api_get(d, series, p, q=None):
         }
     if p == "/api/impact/summary":
         return 200, d.get("impact", {})
+    if p == "/api/patterns":
+        return 200, {"incident_patterns": d.get("incident_patterns"), "alert_lifecycle": d.get("alert_lifecycle")}
+    if p.startswith("/api/topology/"):
+        sid = p.rsplit("/", 1)[-1]
+        topo = build_site_topology(d, sid)
+        if topo is None:
+            return 404, {"error": f"unknown site {sid}"}
+        return 200, topo
+    if p == "/api/copilot/status":
+        return 200, {"configured": bool(os.environ.get("GROQ_API_KEY")), "model": os.environ.get("GROQ_MODEL", pipeline_copilot.DEFAULT_MODEL)}
     if p == "/api/maintenance":
         return 200, {"maintenance": d["maintenance"]}
     if p == "/api/sleeping":
@@ -228,6 +242,20 @@ class Handler(BaseHTTPRequestHandler):
             workers = max(1, min(4, int(q.get("workers", ["2"])[0])))
             report = pipeline_replay.run_replay_suite(workers=workers)
             return self.send_json(report, 200 if report["all_passed"] else 500)
+        if u.path == "/api/copilot/ask":
+            if State.doc is None:
+                return self.send_json({"error": "no results yet"}, 503)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except (ValueError, UnicodeDecodeError):
+                return self.send_json({"error": "invalid JSON request body"}, 400)
+            question = body.get("question", "")
+            view = body.get("view", "base")
+            user_key = body.get("api_key")
+            change_doc = State.change[0] if State.change else None
+            code, obj = pipeline_copilot.ask_copilot(question, State.doc, change_doc, view=view, api_key=user_key)
+            return self.send_json(obj, code)
         self.send_json({"error": "not found"}, 404)
 
     def do_GET(self):

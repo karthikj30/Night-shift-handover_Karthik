@@ -359,3 +359,23 @@ html.theming, html.theming * { transition: background-color .25s, color .25s, bo
 .replay-box { margin-top: 14px; background: var(--page); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; }
 .replay-box .pass { color: var(--good); font-weight: 600; font-family: var(--mono); }
 .replay-box .fail { color: var(--critical); font-weight: 600; font-family: var(--mono); }
+
+/* Alert lifecycle, repeat offenders & Groq Copilot */
+.lifecycle-box { background: var(--page); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; margin: 0 0 12px; font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }
+.lifecycle-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lifecycle-row .chip { font-family: var(--mono); font-size: 11.5px; padding: 2px 8px; }
+.copilot-prompts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.copilot-form { display: flex; gap: 8px; margin-bottom: 14px; }
+.copilot-form input { flex: 1; min-width: 0; }
+.copilot-log { display: flex; flex-direction: column; gap: 12px; }
+.copilot-turn { background: var(--page); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; font-size: 13px; }
+.copilot-q { font-weight: 600; margin-bottom: 8px; color: var(--ink); }
+.copilot-a { color: var(--ink); line-height: 1.55; }
+.copilot-a p { margin: 4px 0; }
+.copilot-a ul { margin: 4px 0; padding-left: 18px; }
+.copilot-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: 11.5px; color: var(--ink-2); }
+.copilot-cites { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.copilot-cites button { font-family: var(--mono); font-size: 11.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--accent); }
+.copilot-cites button:hover { border-color: var(--accent); }
+.abstain-badge { background: rgba(251,179,21,.15); color: var(--warning); border: 1px solid rgba(251,179,21,.4); padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+:root[data-theme="light"] .abstain-badge { color: #8a5a00; }

@@ -262,6 +262,21 @@ function renderIncidents() {
   $('#blipSummary').textContent = `${b.length} single-interval blips (avail_sec = 0 for one interval only — not incidents)`;
   $('#blips').innerHTML = b.map((x) => `<span data-cell="${x.cell_id}" title="${x.start_utc}">${x.cell_id} · ${fmtIso(x.start_utc)}</span>`).join('');
   $$('#blips span').forEach((s) => s.addEventListener('click', () => openCell(s.dataset.cell)));
+  renderLifecycleAndPatterns();
+}
+
+function renderLifecycleAndPatterns() {
+  const box = $('#lifecycleBox'), lc = S.d.alert_lifecycle, pat = S.d.incident_patterns;
+  if (!lc || !pat) { box.hidden = true; return; }
+  box.hidden = false;
+  const rep = pat.repeat_offender_sites || [];
+  const vendTxt = Object.entries(pat.by_vendor || {}).map(([v, x]) => `${v}: ${x.unplanned} unplanned (${x.minutes_down} min)`).join(' · ');
+  box.innerHTML = `<div class="lifecycle-row"><b>Alert lifecycle &amp; suppression:</b>
+    <span>${lc.firing_unplanned} firing unplanned · ${lc.firing_sleeping} sleeping · <b>${lc.suppressed_blips}</b> blips suppressed (&lt;${lc.min_down_intervals} iv) · ${lc.suppressed_planned_maintenance} planned · ${fmtN(lc.missing_separated_from_outages)} missing separated</span></div>
+    <div class="lifecycle-row"><b>Vendor mix:</b> <span class="muted">${esc(vendTxt)}</span></div>` +
+    (rep.length ? `<div class="lifecycle-row"><b>Repeat / multi-event sites (click for topology):</b>${rep.slice(0, 8).map((s) =>
+      `<button class="chip" data-topo="${esc(s.site_id)}">${esc(s.site_id)} (${s.unplanned_incidents} inc, ${s.blips} blip${s.sleeping_cells ? ', ' + s.sleeping_cells + ' slp' : ''})</button>`).join('')}</div>` : '');
+  $$('#lifecycleBox button[data-topo]').forEach((bt) => bt.addEventListener('click', () => openTopology(bt.dataset.topo)));
 }
 
 function renderMaintenance() {
@@ -585,7 +600,7 @@ function renderTrustProfiles() {
 /* ---------- drawers: incident + cell ---------- */
 function openDrawer(title, html) {
   $('#drawerTitle').innerHTML = title; $('#drawerBody').innerHTML = html;
-  closePanel('rules'); $('#drawer').classList.add('open'); $('#drawer').setAttribute('aria-hidden', 'false');
+  closePanel('rules'); closePanel('copilot'); $('#drawer').classList.add('open'); $('#drawer').setAttribute('aria-hidden', 'false');
 }
 function closeDrawer() { $('#drawer').classList.remove('open'); $('#drawer').setAttribute('aria-hidden', 'true'); }
 function stripCanvas(c, a, b, mwList) {
@@ -636,10 +651,11 @@ function openIncident(id) {
     <h3>Down runs</h3>
     <table><tr><th>Cell</th><th>From</th><th>To</th><th class="num">Intervals</th></tr>${inc.runs.map((r) => `<tr><td class="mono">${esc(r.cell_id)}</td><td class="mono">${fmtIso(r.start_utc)}</td><td class="mono">${fmtIso(r.end_utc, false)}</td><td class="num">${r.intervals}</td></tr>`).join('')}</table>
     ${epHtml}
-    <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">${cells.map((c) => `<button class="chip" data-cell="${esc(c)}">Open ${esc(c)}</button>`).join('')}</div>`);
+    <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">${cells.map((c) => `<button class="chip" data-cell="${esc(c)}">Open ${esc(c)}</button>`).join('')}<button class="chip" id="openIncTopo">Site topology →</button></div>`);
   const host = $('#strips');
   cells.forEach((c) => { const row = document.createElement('div'); row.className = 'strip'; row.innerHTML = `<span>${esc(c)}</span>`; row.appendChild(stripCanvas(c, a, b, mw)); host.appendChild(row); });
   $$('#drawerBody button[data-cell]').forEach((bt) => bt.addEventListener('click', () => openCell(bt.dataset.cell)));
+  const topoBt = $('#openIncTopo'); if (topoBt) topoBt.addEventListener('click', () => openTopology(inc.site_id));
   const dlEv = $('#dlEvidence');
   if (dlEv) dlEv.addEventListener('click', () => {
     const payload = { handover_ref: S.d.handover_ref || 'NOC-8239', incident_id: inc.id, site_id: inc.site_id, severity: inc.severity, priority_score: inc.priority_score, fingerprint: inc.fingerprint, severity_components: inc.severity_components, planned: inc.planned, ticket: inc.ticket, start_utc: inc.start_utc, end_utc: inc.end_utc, duration_min: inc.duration_min, affected_cells: inc.cells, runs: inc.runs, evidence_pack: inc.evidence_pack };
@@ -670,7 +686,9 @@ async function openCell(c) {
     <h3>Status</h3><div class="strip"><span>${esc(c)}</span></div>
     <h3>Traffic, MB per 5 min</h3><div class="chart" id="cellVol"></div>
     <h3>Connected users (rrc_conn)</h3><div class="chart" id="cellRrc"></div>
-    ${j.incidents.length ? `<h3>Incidents</h3>${j.incidents.map((i) => `<button class="chip" data-inc="${i.id}">${i.id} ${fmtIso(i.start_utc)} ${i.planned ? 'planned' : 'unplanned'}</button>`).join(' ')}` : ''}`);
+    ${j.incidents.length ? `<h3>Incidents</h3>${j.incidents.map((i) => `<button class="chip" data-inc="${i.id}">${i.id} ${fmtIso(i.start_utc)} ${i.planned ? 'planned' : 'unplanned'}</button>`).join(' ')}` : ''}
+    <div style="margin-top:14px"><button class="chip" id="openCellTopo">Site &amp; cluster topology →</button></div>`);
+  const ctBt = $('#openCellTopo'); if (ctBt) ctBt.addEventListener('click', () => openTopology(m.site_id));
   const st = $('#drawerBody .strip'); const cv = stripCanvas(c, 0, n - 1, S.mwBySite[m.site_id]); cv.style.height = '16px'; st.appendChild(cv);
   const ticks = timeTicks(1);
   const bands = [...j.incidents.flatMap((i) => i.runs.filter((r) => r.cell_id === c).map((r) => ({ s: r.start_iv, e: r.end_iv, color: i.planned ? STATUS.M.color : STATUS.I.color, opacity: .35 }))),
@@ -680,6 +698,54 @@ async function openCell(c) {
   lineChart($('#cellRrc'), { series: [{ name: 'users', color: css('--ink-2'), values: sr.rrc.map((v) => (v < 0 ? null : v)) }], height: 120, xTicks: ticks, bands,
     yFmt: (v) => v.toFixed(0), xTip: (i) => `${fmt(ivDate(i))} ${tzName()}` });
   $$('#drawerBody button[data-inc]').forEach((bt) => bt.addEventListener('click', () => openIncident(bt.dataset.inc)));
+}
+
+function localSiteTopology(siteId) {
+  const siteCells = S.d.cells.filter((c) => c.site_id === siteId);
+  if (!siteCells.length) return null;
+  const cluster = siteCells[0].cluster, vendor = siteCells[0].vendor;
+  const qMap = {}; ((S.d.quality?.cell_profiles?.cells) || []).forEach((c) => (qMap[c.cell_id] = c));
+  const slSet = new Set(S.d.sleeping.map((s) => s.cell_id));
+  const siteInc = S.d.incidents.filter((i) => i.site_id === siteId);
+  const peers = {};
+  S.d.cells.forEach((c) => { if (c.cluster === cluster && c.site_id !== siteId) { peers[c.site_id] = peers[c.site_id] || { site_id: c.site_id, vendor: c.vendor, cells: 0, unplanned_incidents: 0, planned_incidents: 0, sleeping_cells: 0 }; peers[c.site_id].cells++; } });
+  S.d.incidents.forEach((i) => { if (i.cluster === cluster && peers[i.site_id]) peers[i.site_id][i.planned ? 'planned_incidents' : 'unplanned_incidents']++; });
+  S.d.sleeping.forEach((s) => { if (s.cluster === cluster && peers[s.site_id]) peers[s.site_id].sleeping_cells++; });
+  return {
+    site_id: siteId, cluster, vendor,
+    cells: siteCells.slice().sort((a, b) => a.cell_id.localeCompare(b.cell_id)).map((c) => ({
+      cell_id: c.cell_id, band_mhz: c.band_mhz, status: c.status, decommissioned_at: c.decommissioned_at,
+      quality_score: qMap[c.cell_id]?.quality_score ?? null, sleeping: slSet.has(c.cell_id),
+      incidents: siteInc.filter((i) => i.cells.includes(c.cell_id)).map((i) => i.id),
+    })),
+    incidents: siteInc.map((i) => ({ id: i.id, severity: i.severity, fingerprint: i.fingerprint, planned: i.planned, start_ist: i.start_ist, end_ist: i.end_ist, duration_min: i.duration_min, cells: i.cells, sibling_context: i.evidence_pack?.sibling_context })),
+    maintenance: S.d.maintenance.filter((m) => m.site_id === siteId),
+    blips: S.d.blips.filter((b) => b.site_id === siteId),
+    cluster_peers: Object.values(peers).sort((a, b) => b.unplanned_incidents - a.unplanned_incidents || b.sleeping_cells - a.sleeping_cells || a.site_id.localeCompare(b.site_id)),
+    limitations: ['Radio neighbour adjacency lists and geographic coordinates are absent from cells.csv; topology reflects tower co-location (site_id) and cluster grouping only.'],
+  };
+}
+
+async function openTopology(siteId) {
+  const j = S.engine === 'server' ? await api(S.apiPrefix + '/topology/' + encodeURIComponent(siteId)).catch(() => localSiteTopology(siteId)) : localSiteTopology(siteId);
+  if (!j) return;
+  openDrawer(`Topology · <span class="mono">${esc(j.site_id)}</span>`, `
+    <div class="meta">${vend(j.vendor)} · cluster ${esc(j.cluster)} · ${j.cells.length} co-located sector(s)</div>
+    <h3>Co-located cells on ${esc(j.site_id)}</h3>
+    <table><tr><th>Cell</th><th>Band</th><th>Status</th><th class="num">Trust</th><th>Incidents / Sleeping</th></tr>
+      ${j.cells.map((c) => `<tr class="click" data-tcell="${esc(c.cell_id)}"><td class="mono">${esc(c.cell_id)}</td><td>${c.band_mhz} MHz</td><td>${esc(c.status)}</td><td class="num mono">${c.quality_score ?? '—'}</td><td>${c.incidents.join(', ') || (c.sleeping ? '<span class="sev P2">sleeping</span>' : '—')}</td></tr>`).join('')}
+    </table>
+    ${j.incidents.length ? `<h3>Site incidents &amp; correlated sibling context</h3>
+      <table><tr><th>ID</th><th>Severity</th><th>Cells</th><th class="num">Min</th><th>Sibling ratio / PRB</th></tr>
+      ${j.incidents.map((i) => `<tr class="click" data-tinc="${i.id}"><td class="mono">${i.id}</td><td><span class="sev ${esc(i.severity || 'P4')}">${esc(i.severity || '—')}</span></td><td class="mono">${i.cells.length}</td><td class="num">${i.duration_min}</td><td>${i.sibling_context?.siblings_traffic_ratio ?? '—'}× · ${i.sibling_context?.siblings_prb_avg_pct ?? '—'}%</td></tr>`).join('')}</table>` : ''}
+    <h3>Cluster peers in ${esc(j.cluster)} (${j.cluster_peers.length} sites)</h3>
+    <table><tr><th>Site</th><th>Vendor</th><th class="num">Unplanned</th><th class="num">Planned</th><th class="num">Sleeping</th></tr>
+      ${j.cluster_peers.slice(0, 12).map((p) => `<tr class="click" data-tsite="${esc(p.site_id)}"><td class="mono">${esc(p.site_id)}</td><td>${vend(p.vendor)}</td><td class="num">${p.unplanned_incidents}</td><td class="num">${p.planned_incidents}</td><td class="num">${p.sleeping_cells}</td></tr>`).join('')}
+    </table>
+    <div class="ev-pack"><ul>${(j.limitations || []).map((l) => `<li>${esc(l)}</li>`).join('')}</ul></div>`);
+  $$('#drawerBody tr[data-tcell]').forEach((tr) => tr.addEventListener('click', () => openCell(tr.dataset.tcell)));
+  $$('#drawerBody tr[data-tinc]').forEach((tr) => tr.addEventListener('click', () => openIncident(tr.dataset.tinc)));
+  $$('#drawerBody tr[data-tsite]').forEach((tr) => tr.addEventListener('click', () => openTopology(tr.dataset.tsite)));
 }
 
 /* ---------- tooltip, toasts, panels ---------- */
@@ -702,14 +768,87 @@ function toast(title, body, color, onClick) {
   setTimeout(() => el.remove(), 6000);
 }
 function openPanel(id) {
-  if (id === 'rules') { closeDrawer(); $('#rules').classList.add('open'); $('#rules').setAttribute('aria-hidden', 'false'); }
+  if (id === 'rules') { closeDrawer(); closePanel('copilot'); $('#rules').classList.add('open'); $('#rules').setAttribute('aria-hidden', 'false'); }
+  else if (id === 'copilot') { closeDrawer(); closePanel('rules'); $('#copilotDrawer').classList.add('open'); $('#copilotDrawer').setAttribute('aria-hidden', 'false'); refreshCopilotStatus(); }
   else if (id === 'upload') $('#uploadModal').hidden = false;
   else $('#' + id).hidden = false;
 }
 function closePanel(id) {
   if (id === 'rules') { $('#rules').classList.remove('open'); $('#rules').setAttribute('aria-hidden', 'true'); }
+  else if (id === 'copilot') { $('#copilotDrawer').classList.remove('open'); $('#copilotDrawer').setAttribute('aria-hidden', 'true'); }
   else if (id === 'upload') $('#uploadModal').hidden = true;
   else $('#' + id).hidden = true;
+}
+
+/* ---------- Groq NOC Evidence Copilot ---------- */
+async function refreshCopilotStatus() {
+  const b = $('#copilotBadge');
+  if (S.staticDeploy || S.engine === 'browser') { b.textContent = 'local grounded fallback'; return; }
+  try {
+    const st = await api('/api/copilot/status');
+    b.textContent = st.configured ? `Groq · ${st.model}` : 'fallback (no GROQ_API_KEY)';
+  } catch { b.textContent = 'fallback'; }
+}
+function formatCopilotText(txt) {
+  return esc(txt)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .split(/\n{2,}/)
+    .map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`)
+    .join('');
+}
+function localCopilotAnswer(q) {
+  const d = S.d, a = d.answers, s = d.summary;
+  const ql = q.toLowerCase();
+  const cites = [];
+  let abstained = false, parts = [];
+  if (/(root cause|hardware|power|revenue|subscriber|neighbour|neighbor|predict)/.test(ql)) {
+    abstained = true;
+    parts.push('Abstained on physical root cause, subscriber/revenue impact, or radio neighbour handovers: the 48h telemetry CSVs do not include equipment alarms, subscriber tables, or adjacency maps.');
+  }
+  if (/(last night|broke|incident|outage)/.test(ql)) {
+    const ln = s.last_night, lni = d.incidents.filter((i) => !i.planned && i.night === ln);
+    parts.push(`Across 48h there are **${a.A3_unplanned_incidents}** unplanned incidents. Last night (${ln}): ${lni.map((i) => `\`${i.id}\` \`${i.site_id}\` (${i.duration_min} min, ${i.severity})`).join(', ') || 'none'}.`);
+    lni.forEach((i) => cites.push(i.id));
+  }
+  if (/(sleep|silent)/.test(ql)) {
+    parts.push(`Sleeping cells: **${a.A5_sleeping_cells || 'none'}**. ` + d.sleeping.map((x) => `\`${x.cell_id}\` silent ${x.silent_minutes} min (usual ${x.usual_traffic_gb} GB)`).join('; '));
+    d.sleeping.forEach((x) => cites.push(x.cell_id));
+  }
+  if (!parts.length) parts.push(`\`A1\`=${a.A1_clean_readings}, \`A2\`=${a.A2_total_traffic_gb} GB, \`A3\`=${a.A3_unplanned_incidents} unplanned, \`A4\`=${a.A4_mean_prb_pct}% PRB, \`A5\`=${a.A5_sleeping_cells || 'none'}.`);
+  return { mode: 'browser_grounded_fallback', answer: parts.join('\n\n'), citations: [...new Set(cites)], abstained, confidence: abstained ? 'medium' : 'high', limitations: ['Local browser grounded summary (Groq API requires server.py with GROQ_API_KEY).'] };
+}
+async function askCopilot(question) {
+  const q = question.trim(); if (!q || !S.d) return;
+  const log = $('#copilotLog'), btn = $('#copilotSend');
+  btn.disabled = true; btn.textContent = 'Asking…';
+  let res;
+  try {
+    if (S.staticDeploy || S.engine === 'browser') res = localCopilotAnswer(q);
+    else res = await api('/api/copilot/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, view: S.view }) });
+  } catch (err) {
+    res = { mode: 'error', answer: `Copilot error: ${err.message}`, citations: [], abstained: false, confidence: 'low', limitations: [] };
+  }
+  btn.disabled = false; btn.textContent = 'Ask';
+  const card = document.createElement('div');
+  card.className = 'copilot-turn';
+  const citeBtns = (res.citations || []).map((c) => `<button type="button" data-cite="${esc(c)}">${esc(c)}</button>`).join('');
+  card.innerHTML = `<div class="copilot-q">${esc(q)}</div>
+    <div class="copilot-a">${formatCopilotText(res.answer || '')}</div>
+    ${citeBtns ? `<div class="copilot-cites">${citeBtns}</div>` : ''}
+    <div class="copilot-meta">
+      <span class="badge">${esc(res.mode)}${res.model ? ' · ' + esc(res.model) : ''}${res.latency_ms ? ' · ' + res.latency_ms + ' ms' : ''}</span>
+      <span>confidence: ${esc(res.confidence || '—')}</span>
+      ${res.abstained ? '<span class="abstain-badge">Abstained (insufficient telemetry)</span>' : ''}
+    </div>
+    ${(res.limitations || []).length ? `<details class="sub-details"><summary>Limitations (${res.limitations.length})</summary><ul>${res.limitations.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></details>` : ''}`;
+  log.prepend(card);
+  $$('[data-cite]', card).forEach((bt) => bt.addEventListener('click', () => {
+    const c = bt.dataset.cite;
+    if (/^INC-\d+$/.test(c)) openIncident(c);
+    else if (/^MH\d{4}-\d+$/.test(c)) openCell(c);
+    else if (/^MH\d{4}$/.test(c)) openTopology(c);
+  }));
 }
 
 /* ---------- which Python run: original rules or after the change request ---------- */
@@ -926,6 +1065,9 @@ function wire() {
   $('#liveStart').addEventListener('click', () => startLive());
   $('#livePause').addEventListener('click', () => { if (!S.run) return; S.run.pause(!S.run.paused); $('#livePause').textContent = S.run.paused ? '▶ Resume' : '❚❚ Pause'; setState(S.run.paused ? 'paused' : 'live'); });
   $('#liveStop').addEventListener('click', () => { if (S.run) { S.run.stop(); setState('idle', 'Stopped'); } });
+  $('#copilotBtn').addEventListener('click', () => openPanel('copilot'));
+  $('#copilotForm').addEventListener('submit', (e) => { e.preventDefault(); const inp = $('#copilotInput'); const q = inp.value; inp.value = ''; askCopilot(q); });
+  $$('#copilotPrompts button[data-q]').forEach((bt) => bt.addEventListener('click', () => askCopilot(bt.dataset.q)));
   $('#rulesBtn').addEventListener('click', () => { renderRules(); openPanel('rules'); });
   $('#helpBtn').addEventListener('click', () => openPanel('help'));
   $('#themeBtn').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'));
@@ -945,7 +1087,7 @@ function wire() {
   $('#runSeg').addEventListener('click', (e) => { const b = e.target.closest('button[data-run]'); if (b) setView(b.dataset.run); });
   $('#copyAnswers').addEventListener('click', async () => { const a = S.d.answers; const o = S.ref ? S.ref.answers : a, c = S.change ? S.change.answers : null; await navigator.clipboard.writeText(`A1 ${o.A1_clean_readings}\nA2 ${o.A2_total_traffic_gb.toFixed(2)}\nA3 ${o.A3_unplanned_incidents}\nA4 ${o.A4_mean_prb_pct.toFixed(2)}\nA5 ${o.A5_sleeping_cells}` + (c ? `\nA6 ${c.A2_total_traffic_gb.toFixed(2)}\nA7 ${c.A3_unplanned_incidents}` : '')); toast('Answers copied', c ? 'A1–A7, ready for the submission form' : 'A1–A5, ready for the submission form', css('--good')); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeDrawer(); closePanel('rules'); closePanel('upload'); closePanel('help'); }
+    if (e.key === 'Escape') { closeDrawer(); closePanel('rules'); closePanel('copilot'); closePanel('upload'); closePanel('help'); }
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
     if (e.key === 'ArrowRight') { $('#follow').checked = false; setIv(S.iv + 1); }
     if (e.key === 'ArrowLeft') { $('#follow').checked = false; setIv(S.iv - 1); }

@@ -45,7 +45,7 @@ def main():
             json.dump(with_ref(obj), f, separators=(",", ":"))
 
     NAMES = ("results", "summary", "answers", "incidents", "maintenance", "sleeping", "timeline",
-             "traffic", "quality", "quality/cells", "impact/summary", "cells", "handover", "progress", "health")
+             "traffic", "quality", "quality/cells", "impact/summary", "patterns", "cells", "handover", "progress", "health")
     for prefix in ("/api", "/api/change"):
         doc = base[0] if prefix == "/api" else change[0]
         for name in NAMES:
@@ -58,6 +58,8 @@ def main():
             write(f"{prefix}/cell/{c}", api_route(base, change, f"{prefix}/cell/{c}")[1])
         for inc in doc["incidents"]:
             write(f"{prefix}/incidents/{inc['id']}/evidence", api_route(base, change, f"{prefix}/incidents/{inc['id']}/evidence")[1])
+        for sid in sorted({c["site_id"] for c in doc["cells"]}):
+            write(f"{prefix}/topology/{sid}", api_route(base, change, f"{prefix}/topology/{sid}")[1])
     write("/api/change", api_route(base, change, "/api/change")[1])
     print(f"static site -> {a.out} ({len(base[0]['timeline']['cells'])} cell documents per run)")
 

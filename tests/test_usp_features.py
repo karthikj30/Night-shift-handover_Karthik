@@ -2,12 +2,13 @@
 multi-KPI MAD screening, fault-injection replay, and API handover_ref contract.
 Run: python -m unittest -v
 """
+import io
 import json
 import os
 import unittest
 
 import server
-from pipeline import replay
+from pipeline import copilot, replay
 from tests.test_rules import Feed, run_feed
 
 
@@ -92,6 +93,67 @@ class UspFeatures(unittest.TestCase):
         code_404, err_obj = server.api_route(base, change, "/api/incidents/INC-999/evidence")
         self.assertEqual(code_404, 404)
         self.assertEqual(server.with_ref(err_obj)["handover_ref"], "NOC-8239")
+
+        # Topology, patterns, and copilot status
+        c_pat, pat = server.api_route(base, change, "/api/patterns")
+        self.assertEqual(c_pat, 200)
+        self.assertIn("by_fingerprint", pat["incident_patterns"])
+        self.assertEqual(pat["alert_lifecycle"]["suppressed_blips"], base[0]["summary"]["down_blips"])
+
+        c_top, top = server.api_route(base, change, "/api/topology/MH3944")
+        self.assertEqual(c_top, 200)
+        self.assertEqual(len(top["cells"]), 3)
+        self.assertGreater(len(top["cluster_peers"]), 0)
+
+        c_st, st = server.api_route(base, change, "/api/copilot/status")
+        self.assertEqual(c_st, 200)
+        self.assertIn("configured", st)
+        self.assertNotIn("gsk_", json.dumps(st))
+
+    def test_copilot_grounding_mocked_groq_and_abstention(self):
+        out_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out")
+        base_doc, _ = server.State.read(out_dir)
+        change_doc, _ = server.State.read(os.path.join(out_dir, "change"))
+
+        # Deterministic fallback abstains on unobservable physical root cause / revenue
+        code_fb, fb = copilot.ask_copilot("What is the hardware root cause and revenue lost?", base_doc, change_doc, api_key="")
+        self.assertEqual(code_fb, 200)
+        self.assertEqual(fb["mode"], "deterministic_fallback")
+        self.assertTrue(fb["abstained"])
+
+        # Mocked Groq HTTP response verifying structured parsing & zero key leakage
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps({
+                    "model": "llama-3.3-70b-versatile",
+                    "usage": {"total_tokens": 123},
+                    "choices": [{"message": {"content": json.dumps({
+                        "answer": "Last night had 3 unplanned incidents: INC-023 (MH5256), INC-025 (MH5540-3), INC-027 (MH3870-2).",
+                        "citations": ["INC-023", "INC-025", "INC-027"],
+                        "abstained": False,
+                        "confidence": "high",
+                        "limitations": ["Single prior-day baseline only."],
+                    })}}],
+                }).encode("utf-8")
+
+        class _FakeOpener:
+            def open(self, req, timeout=25):
+                return _FakeResp()
+
+        code_g, res_g = copilot.ask_copilot(
+            "What broke last night?", base_doc, change_doc, api_key="gsk_fake_test_key", opener=_FakeOpener()
+        )
+        self.assertEqual(code_g, 200)
+        self.assertEqual(res_g["mode"], "groq")
+        self.assertFalse(res_g["abstained"])
+        self.assertIn("INC-023", res_g["citations"])
+        self.assertNotIn("gsk_fake_test_key", json.dumps(res_g))
 
 
 if __name__ == "__main__":

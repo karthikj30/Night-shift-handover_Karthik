@@ -53,6 +53,7 @@ const ROOT = path.join(__dirname, '..');
   for (const k of Object.keys(ref.answers)) cmp(k, doc.answers[k], ref.answers[k]);
   cmp('incidents (id, site, planned, span, severity, fingerprint)', doc.incidents.map((i) => [i.id, i.site_id, i.planned, i.start_iv, i.end_iv, i.cells, i.severity, i.fingerprint]), ref.incidents.map((i) => [i.id, i.site_id, i.planned, i.start_iv, i.end_iv, i.cells, i.severity, i.fingerprint]));
   cmp('impact summary', { ...doc.impact, telemetry_trust: undefined }, { ...ref.impact, telemetry_trust: undefined });
+  cmp('incident patterns & lifecycle', { p: doc.incident_patterns, l: doc.alert_lifecycle }, { p: ref.incident_patterns, l: ref.alert_lifecycle });
   cmp('sleeping evidence', doc.sleeping.map((s) => [s.cell_id, s.start_iv, s.end_iv, s.usual_traffic_gb, s.siblings_traffic_ratio]), ref.sleeping.map((s) => [s.cell_id, s.start_iv, s.end_iv, s.usual_traffic_gb, s.siblings_traffic_ratio]));
   cmp('status matrix', doc.timeline.rows, ref.timeline.rows);
   cmp('stats', Object.fromEntries(Object.keys(ref.quality.stats).filter((k) => !k.startsWith('max_')).map((k) => [k, doc.quality.stats[k]])), Object.fromEntries(Object.keys(ref.quality.stats).filter((k) => !k.startsWith('max_')).map((k) => [k, ref.quality.stats[k]])));

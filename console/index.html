@@ -35,6 +35,7 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
     <label class="tz">
       <select id="tz" aria-label="Time zone"><option value="ist">IST</option><option value="utc">UTC</option></select>
     </label>
+    <button class="btn ghost" id="copilotBtn" title="Ask the evidence-grounded Groq NOC Copilot">🤖 Copilot</button>
     <button class="btn ghost" id="rulesBtn" title="Change the rules (change request) and re-run in the browser">⚙ Rules</button>
     <button class="btn ghost theme-btn" id="themeBtn" title="Switch light / dark theme (L)" aria-label="Switch theme">☀</button>
     <button class="btn ghost" id="helpBtn" title="Keyboard shortcuts" aria-label="Help">?</button>
@@ -126,6 +127,7 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
     </div>
     <p class="hint"><b id="minRunText">2+</b> consecutive intervals with <code>avail_sec = 0</code> on a cell; overlapping runs on one site are one incident; planned when fully inside the site's approved window. Click a row for the cell-by-cell picture.</p>
     <div class="nights" id="nights"></div>
+    <div id="lifecycleBox" class="lifecycle-box" hidden></div>
     <div class="tablewrap"><table id="incTable"></table></div>
     <details class="sub-details"><summary id="blipSummary">Single-interval blips</summary><div id="blips" class="blips"></div></details>
     <h3>Maintenance windows</h3>
@@ -223,6 +225,27 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
 <aside id="drawer" class="drawer" aria-hidden="true">
   <div class="drawer-head"><h2 id="drawerTitle"></h2><button id="drawerClose" class="iconbtn" aria-label="Close">✕</button></div>
   <div id="drawerBody"></div>
+</aside>
+
+<aside id="copilotDrawer" class="drawer" aria-hidden="true" aria-label="NOC Copilot">
+  <div class="drawer-head">
+    <h2>🤖 NOC Evidence Copilot <span class="badge" id="copilotBadge">checking…</span></h2>
+    <button class="iconbtn" data-close="copilot" aria-label="Close">✕</button>
+  </div>
+  <p class="hint">Powered by Groq AI grounded strictly on canonical <code>NOC-8239</code> outputs. Every claim cites record IDs (<code>INC-xxx</code>, <code>MHxxxx-x</code>, <code>A1–A7</code>) and abstains when telemetry lacks alarms, subscriber/revenue data, or neighbour adjacency.</p>
+  <div class="copilot-prompts" id="copilotPrompts">
+    <button class="chip" data-q="What broke last night? Give incident IDs, sites, and durations.">What broke last night?</button>
+    <button class="chip" data-q="Why did A6 and A7 change after the late collector rows?">Why did A6 &amp; A7 change?</button>
+    <button class="chip" data-q="Explain the sleeping cells and their sibling evidence.">Explain sleeping cells</button>
+    <button class="chip" data-q="Which cells have the lowest telemetry trust scores and why?">Lowest trust cells?</button>
+    <button class="chip" data-q="What did the data dictionary get wrong?">Dictionary error?</button>
+    <button class="chip" data-q="What is the physical hardware root cause and subscriber revenue lost for INC-023?">Test abstention (root cause)</button>
+  </div>
+  <form id="copilotForm" class="copilot-form">
+    <input id="copilotInput" type="text" placeholder="Ask about incidents, sleeping cells, traffic, trust scores, or change request…" autocomplete="off">
+    <button class="btn primary" type="submit" id="copilotSend">Ask</button>
+  </form>
+  <div id="copilotLog" class="copilot-log"></div>
 </aside>
 
 <aside id="rules" class="drawer" aria-hidden="true" aria-label="Rules">
