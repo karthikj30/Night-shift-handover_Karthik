@@ -49,9 +49,15 @@ readThemeColors();
 
 const S = {
   d: null, ref: null, engine: 'server', mode: 'results', staticDeploy: false,
-  tz: 'ist', incFilter: 'unplanned', incSearch: '', night: 'any', onlyProblems: true, iv: 0, playing: null, res: 12, rawPrb: false, selInc: null,
+  tz: 'ist', incFilter: 'unplanned', sevFilter: 'any', incSearch: '', night: 'any', trustFilter: 'flagged',
+  onlyProblems: true, iv: 0, playing: null, res: 12, rawPrb: false, selInc: null,
   run: null, running: false, upload: {}, rules: {}, change: null, view: 'base', apiPrefix: '/api', rulesLate: false, seenInc: new Set(), seenSleep: new Set(), freshInc: new Set(), tilesKey: '', sleepKey: '',
+  triage: {},
 };
+try { S.triage = JSON.parse(localStorage.getItem('ns-triage') || '{}') || {}; } catch { S.triage = {}; }
+const triageKey = (i) => i.site_id + ':' + i.start_iv;
+const TRIAGE_NEXT = { new: 'ack', ack: 'ticketed', ticketed: 'new' };
+const TRIAGE_LABEL = { new: 'New', ack: 'Ack', ticketed: 'Ticketed' };
 
 /* ---------- time ---------- */
 const start = () => Date.parse(S.d.window.start_utc);
@@ -134,7 +140,33 @@ function renderAnswers() {
   $('#engineNote').textContent = S.d.live ? 'provisional — feed still arriving'
     : (S.engine === 'server' ? (S.view === 'change' ? 'Python pipeline · after the change request' : 'from the Python pipeline')
       : (S.d.change_request ? 'in-browser engine · change request applied' : 'from the in-browser engine'));
+  renderUspStrip();
   renderChange();
+}
+
+function renderUspStrip() {
+  const box = $('#uspStrip');
+  const imp = S.d.impact, cp = S.d.quality?.cell_profiles?.summary;
+  if (!imp || !cp) { box.hidden = true; return; }
+  box.hidden = false;
+  const sb = imp.severity_breakdown || {};
+  box.innerHTML = `
+    <div class="usp-card" data-jump="#broke" title="Estimated baseline shortfall (proxy, not measured subscriber loss)">
+      <div class="k"><span>Est. Unplanned Shortfall</span><span>${esc(imp.confidence_label.replace(/_/g, ' '))}</span></div>
+      <div class="val">${fmtN(imp.total_unplanned_shortfall_gb, 2)} <small style="font-size:12px;color:var(--ink-2)">GB proxy</small></div>
+      <div class="sub">${fmtN(imp.unplanned_est_traffic_lost_gb, 2)} GB outages + ${fmtN(imp.sleeping_est_traffic_lost_gb, 2)} GB sleeping cells</div>
+    </div>
+    <div class="usp-card" data-jump="#broke">
+      <div class="k"><span>Incident Priority Mix</span><span>rule v${esc(imp.rule_version || '1.0')}</span></div>
+      <div class="val"><span class="sev P1">P1 ${sb.P1 || 0}</span> <span class="sev P2">P2 ${sb.P2 || 0}</span> <span class="sev P3">P3 ${sb.P3 || 0}</span> <span class="sev P4">P4 ${sb.P4 || 0}</span></div>
+      <div class="sub">Weighted by duration, blast radius, shortfall &amp; sibling load</div>
+    </div>
+    <div class="usp-card" data-jump="#quality">
+      <div class="k"><span>Telemetry Trust Index</span><span>${cp.total_cells} cells</span></div>
+      <div class="val">${cp.mean_score} <small style="font-size:12px;color:var(--ink-2)">/ 100 mean · min ${cp.min_score}</small></div>
+      <div class="sub">${cp.cells_below_95} below 95 · ${cp.cells_low_coverage} low coverage · ${cp.cells_late_rebuilt} late-rebuilt</div>
+    </div>`;
+  $$('#uspStrip .usp-card').forEach((el) => el.addEventListener('click', () => document.querySelector(el.dataset.jump)?.scrollIntoView()));
 }
 
 /* A6 / A7: the Python run after the change request, next to the original answers. */
@@ -197,18 +229,35 @@ function renderIncidents() {
   let list = S.d.incidents;
   if (S.incFilter === 'planned') list = list.filter((i) => i.planned);
   if (S.incFilter === 'unplanned') list = list.filter((i) => !i.planned);
+  if (S.sevFilter !== 'any') list = list.filter((i) => i.severity === S.sevFilter);
   if (S.night !== 'any') list = list.filter((i) => i.night === S.night);
   const q = S.incSearch.trim().toLowerCase();
-  if (q) list = list.filter((i) => [i.id, i.site_id, i.vendor, i.cluster, ...i.cells].join(' ').toLowerCase().includes(q));
-  const head = `<tr><th>ID</th><th>Site</th><th>Cells down</th><th>Vendor</th><th>Cluster</th><th>Start ${tzName()}</th><th>End</th><th class="num">Minutes</th><th>Type</th><th class="num">Est. GB not carried</th></tr>`;
-  const rows = list.map((i) => `<tr class="click ${S.freshInc.has(i.site_id + ':' + i.start_iv) ? 'new' : ''}" data-inc="${i.id}">
-      <td class="mono">${i.id}</td><td class="mono">${esc(i.site_id)}</td>
+  if (q) list = list.filter((i) => [i.id, i.site_id, i.vendor, i.cluster, i.fingerprint || '', i.severity || '', ...i.cells].join(' ').toLowerCase().includes(q));
+  const head = `<tr><th>ID</th><th>Priority</th><th>Site</th><th>Cells down</th><th>Vendor</th><th>Start ${tzName()}</th><th>End</th><th class="num">Min</th><th>Type &amp; pattern</th><th class="num">Est. GB lost</th><th>Triage</th></tr>`;
+  const rows = list.map((i) => {
+    const tk = triageKey(i), tr = S.triage[tk] || 'new';
+    const sev = i.severity || (i.planned ? 'planned' : 'P4');
+    return `<tr class="click ${S.freshInc.has(i.site_id + ':' + i.start_iv) ? 'new' : ''}" data-inc="${i.id}">
+      <td class="mono">${i.id}</td>
+      <td><span class="sev ${esc(sev)}" title="Priority score ${i.priority_score ?? '—'}/100">${esc(sev)}</span></td>
+      <td class="mono">${esc(i.site_id)}</td>
       <td class="mono">${i.whole_site ? 'all 3' : (i.cells.length > 1 ? 'cells ' : 'cell ') + i.cells.map((c) => c.split('-').pop()).join(', ')}</td>
-      <td>${vend(i.vendor)}</td><td>${esc(i.cluster)}</td>
+      <td>${vend(i.vendor)}</td>
       <td class="mono">${fmtIso(i.start_utc)}</td><td class="mono">${i.ongoing ? '…' : fmtIso(i.end_utc, false)}</td>
-      <td class="num">${i.duration_min}</td><td>${typeBadge(i)}</td><td class="num">${i.est_traffic_lost_gb.toFixed(2)}</td></tr>`).join('');
-  $('#incTable').innerHTML = head + (rows || `<tr><td colspan="10" class="empty">${S.d.live ? 'Nothing yet — incidents appear here as the feed arrives.' : 'No incidents match.'}</td></tr>`);
-  $$('#incTable tr[data-inc]').forEach((tr) => tr.addEventListener('click', () => openIncident(tr.dataset.inc)));
+      <td class="num">${i.duration_min}</td>
+      <td>${typeBadge(i)}${i.fingerprint ? ` <span class="fp">${esc(i.fingerprint.replace(/_/g, ' '))}</span>` : ''}</td>
+      <td class="num">${i.est_traffic_lost_gb.toFixed(2)}</td>
+      <td><button class="triage ${tr}" data-triage="${esc(tk)}" title="Cycle handover triage state">${TRIAGE_LABEL[tr]}</button></td></tr>`;
+  }).join('');
+  $('#incTable').innerHTML = head + (rows || `<tr><td colspan="11" class="empty">${S.d.live ? 'Nothing yet — incidents appear here as the feed arrives.' : 'No incidents match.'}</td></tr>`);
+  $$('#incTable tr[data-inc]').forEach((tr) => tr.addEventListener('click', (e) => { if (!e.target.closest('[data-triage]')) openIncident(tr.dataset.inc); }));
+  $$('#incTable button[data-triage]').forEach((bt) => bt.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const k = bt.dataset.triage, cur = S.triage[k] || 'new', nxt = TRIAGE_NEXT[cur] || 'new';
+    if (nxt === 'new') delete S.triage[k]; else S.triage[k] = nxt;
+    try { localStorage.setItem('ns-triage', JSON.stringify(S.triage)); } catch {}
+    renderIncidents();
+  }));
   const b = S.d.blips;
   $('#blipSummary').textContent = `${b.length} single-interval blips (avail_sec = 0 for one interval only — not incidents)`;
   $('#blips').innerHTML = b.map((x) => `<span data-cell="${x.cell_id}" title="${x.start_utc}">${x.cell_id} · ${fmtIso(x.start_utc)}</span>`).join('');
@@ -471,6 +520,8 @@ function renderSleeping() {
         <div><span>Users now / usual</span><span>${s.rrc_total} / ${s.usual_rrc_avg} avg</span></div>
         <div><span>Traffic now / usual</span><span>${s.traffic_gb} / ${s.usual_traffic_gb} GB</span></div>
         <div><span>Sibling cells</span><span>${s.siblings_traffic_ratio ?? '—'}× usual</span></div>
+        <div><span>Call attempts now / usual</span><span>${s.call_attempts_total ?? 0} / ${s.usual_call_attempts_avg ?? '—'} avg</span></div>
+        <div><span>Cell trust score</span><span>${s.cell_quality_score ?? '—'} / 100</span></div>
       </div>
       <div class="legend"><span><i class="line" style="background:${css('--accent')}"></i>this day (MB / 5 min)</span><span><i class="dash"></i>same time other day</span><span><i style="background:${STATUS.S.color};opacity:.5"></i>silent stretch</span></div>
       <div class="chart" id="sl${k}"></div>
@@ -494,12 +545,41 @@ function renderSleeping() {
 /* ---------- quality ---------- */
 function renderQuality() {
   const q = S.d.quality, p = S.d.perf;
-  $('#findings').innerHTML = q.findings.map((f) => `<div class="finding ${f.severity}"><b>${f.severity === 'dictionary' ? '⚠ Dictionary is wrong: ' : ''}${esc(f.title)}</b><p>${esc(f.detail)}</p></div>`).join('');
+  const mk = q.multi_kpi;
+  const mkHtml = mk ? `<div class="finding"><b>Multi-KPI robust screening (${esc(mk.metric)})</b><p>${esc(mk.note)}</p></div>` : '';
+  $('#findings').innerHTML = q.findings.map((f) => `<div class="finding ${f.severity}"><b>${f.severity === 'dictionary' ? '⚠ Dictionary is wrong: ' : ''}${esc(f.title)}</b><p>${esc(f.detail)}</p></div>`).join('') + mkHtml;
   const st = q.stats;
   const kv = [['Engine', p.engine || 'Python (multiprocessing)'], ['Rows read', fmtN(p.rows)], ['Workers', p.workers], ['Ingest time', p.ingest_seconds + ' s'], ['Rows / second', fmtN(p.rows_per_sec)], ['Detection time', p.detect_seconds + ' s'],
     ['Duplicates dropped (R1)', fmtN(st.duplicates)], ['…of which counter in KiB', fmtN(st.dup_kib_scaled)], ['Rows later than 2 h (R2)', st.too_late], ['Counter restarts (R3)', st.restarts], ['Bad / unknown / out-of-window rows', st.bad_rows + st.unknown_cell + st.out_of_range], ['Peak rows held in memory', fmtN(st.max_buffered_rows)], ['Peak open intervals', st.max_open_intervals]];
   if (S.ref && S.engine === 'browser') kv.push(['Python reference run', `${fmtN(S.ref.perf.rows_per_sec)} rows/s · ${S.ref.perf.workers} workers`]);
   $('#perf').innerHTML = `<h3 style="margin-top:4px">Pipeline run</h3><div class="kv">${kv.map(([k, v]) => `<div><span>${k}</span><span>${esc(v)}</span></div>`).join('')}</div>`;
+  renderTrustProfiles();
+}
+
+function renderTrustProfiles() {
+  const cp = S.d.quality?.cell_profiles;
+  const sec = $('#trustSection');
+  if (!cp || !cp.cells || !cp.cells.length) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const s = cp.summary;
+  $('#trustSummary').textContent = `Mean ${s.mean_score}/100 (min ${s.min_score}) · ${s.cells_below_95} below 95 · ${s.cells_low_coverage} low coverage · ${s.cells_with_restarts} with counter resets · ${s.cells_late_rebuilt} late-rebuilt. ${s.note}`;
+  let list = cp.cells;
+  if (S.trustFilter === 'flagged') list = list.filter((c) => c.quality_score < 95 || c.flags.includes('low_coverage') || c.flags.includes('late_rebuilt'));
+  else if (S.trustFilter !== 'all') list = list.filter((c) => c.flags.includes(S.trustFilter));
+  const shown = list.slice(0, 30);
+  const head = `<tr><th>Cell</th><th>Site</th><th>Vendor</th><th class="num">Trust</th><th class="num">Coverage</th><th class="num">Conflicts (KiB)</th><th class="num">Restarts</th><th class="num">Late</th><th>Flags</th></tr>`;
+  const rows = shown.map((c) => `<tr class="click" data-tcell="${esc(c.cell_id)}">
+    <td class="mono">${esc(c.cell_id)}</td><td class="mono">${esc(c.site_id)}</td><td>${vend(c.vendor)}</td>
+    <td class="num mono">${c.quality_score.toFixed(2)}</td>
+    <td class="num mono">${(c.coverage_ratio * 100).toFixed(1)}%</td>
+    <td class="num">${c.dup_value_conflicts} (${c.dup_kib_scaled})</td>
+    <td class="num">${c.restarts}</td>
+    <td class="num">${c.late_filled + c.late_replaced}</td>
+    <td>${c.flags.map((f) => `<span class="flag-pill ${['low_coverage', 'counter_reset'].includes(f) ? 'warn' : ''}">${esc(f.replace(/_/g, ' '))}</span>`).join('')}</td>
+  </tr>`).join('');
+  $('#trustTable').innerHTML = head + (rows || `<tr><td colspan="9" class="empty">No cells match this trust filter.</td></tr>`) +
+    (list.length > shown.length ? `<tr><td colspan="9" class="muted small">Showing lowest ${shown.length} of ${list.length} matching cells.</td></tr>` : '');
+  $$('#trustTable tr[data-tcell]').forEach((tr) => tr.addEventListener('click', () => openCell(tr.dataset.tcell)));
 }
 
 /* ---------- drawers: incident + cell ---------- */
@@ -520,7 +600,27 @@ function openIncident(id) {
   S.selInc = id; $('#follow').checked = false; drawHeat(); setIv(inc.start_iv);
   const a = Math.max(0, inc.start_iv - 24), b = Math.min(nIv() - 1, inc.end_iv + 24);
   const cells = S.sites[inc.site_id].slice().sort(), mw = S.mwBySite[inc.site_id] || [];
-  openDrawer(`${inc.id} · <span class="mono">${esc(inc.site_id)}</span> ${typeBadge(inc)}`, `
+  const ep = inc.evidence_pack, sc = inc.severity_components || {}, sev = inc.severity || (inc.planned ? 'planned' : 'P4');
+  const epHtml = ep ? `<div class="ev-pack">
+      <div class="panel-head"><b>Evidence Pack · rule v${esc(ep.rule_version)}</b>
+        <button class="chip" id="dlEvidence">⤓ Download Evidence JSON</button></div>
+      <div class="bars">
+        <div class="bar"><span>Duration</span><b>+${sc.duration_pts ?? 0}</b></div>
+        <div class="bar"><span>Blast radius</span><b>+${sc.blast_radius_pts ?? 0}</b></div>
+        <div class="bar"><span>Traffic risk</span><b>+${sc.traffic_at_risk_pts ?? 0}</b></div>
+        <div class="bar"><span>Sibling uplift</span><b>+${sc.sibling_uplift_pts ?? 0}</b></div>
+      </div>
+      <div class="ev">
+        <div><span>Fingerprint</span><span class="mono">${esc(inc.fingerprint || '—')}</span></div>
+        <div><span>Priority score</span><span class="mono">${inc.priority_score ?? '—'} / 100 (${esc(sev)})</span></div>
+        <div><span>Sibling traffic ratio</span><span>${ep.sibling_context?.siblings_traffic_ratio ?? '—'}× usual (PRB ${ep.sibling_context?.siblings_prb_avg_pct ?? '—'}%)</span></div>
+        <div><span>Call attempts / drops</span><span>${ep.call_kpi_context?.observed_call_attempts ?? 0} att · ${ep.call_kpi_context?.observed_drop_calls ?? 0} drops (usual ${ep.call_kpi_context?.usual_call_attempts ?? 0})</span></div>
+        <div><span>Restarts near window</span><span>${(ep.telemetry_quality?.restarts_near_window || []).length}</span></div>
+        <div><span>Late intervals in window</span><span>${(ep.telemetry_quality?.late_intervals_in_window || []).length}</span></div>
+      </div>
+      <ul>${(ep.limitations || []).map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+    </div>` : '';
+  openDrawer(`${inc.id} · <span class="mono">${esc(inc.site_id)}</span> ${typeBadge(inc)} <span class="sev ${esc(sev)}">${esc(sev)}</span>`, `
     <div class="ev">
       <div><span>Start</span><span class="mono">${fmtIso(inc.start_utc)} ${tzName()}</span></div>
       <div><span>End</span><span class="mono">${inc.ongoing ? 'ongoing' : fmtIso(inc.end_utc) + ' ' + tzName()}</span></div>
@@ -535,21 +635,38 @@ function openIncident(id) {
     <div id="strips"></div>
     <h3>Down runs</h3>
     <table><tr><th>Cell</th><th>From</th><th>To</th><th class="num">Intervals</th></tr>${inc.runs.map((r) => `<tr><td class="mono">${esc(r.cell_id)}</td><td class="mono">${fmtIso(r.start_utc)}</td><td class="mono">${fmtIso(r.end_utc, false)}</td><td class="num">${r.intervals}</td></tr>`).join('')}</table>
+    ${epHtml}
     <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">${cells.map((c) => `<button class="chip" data-cell="${esc(c)}">Open ${esc(c)}</button>`).join('')}</div>`);
   const host = $('#strips');
   cells.forEach((c) => { const row = document.createElement('div'); row.className = 'strip'; row.innerHTML = `<span>${esc(c)}</span>`; row.appendChild(stripCanvas(c, a, b, mw)); host.appendChild(row); });
   $$('#drawerBody button[data-cell]').forEach((bt) => bt.addEventListener('click', () => openCell(bt.dataset.cell)));
+  const dlEv = $('#dlEvidence');
+  if (dlEv) dlEv.addEventListener('click', () => {
+    const payload = { handover_ref: S.d.handover_ref || 'NOC-8239', incident_id: inc.id, site_id: inc.site_id, severity: inc.severity, priority_score: inc.priority_score, fingerprint: inc.fingerprint, severity_components: inc.severity_components, planned: inc.planned, ticket: inc.ticket, start_utc: inc.start_utc, end_utc: inc.end_utc, duration_min: inc.duration_min, affected_cells: inc.cells, runs: inc.runs, evidence_pack: inc.evidence_pack };
+    const aEl = document.createElement('a'); aEl.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })); aEl.download = `${inc.id}-evidence.json`; aEl.click();
+  });
 }
 async function openCell(c) {
   const j = S.engine === 'browser' && S.run ? NSCore.cellDetail(S.d, S.run.store, c) : await api(S.apiPrefix + '/cell/' + encodeURIComponent(c)).catch(() => null);
   if (!j) return;
   const m = j.cell, sr = j.series, n = nIv();
   const counts = {}; [...j.status].forEach((ch) => (counts[ch] = (counts[ch] || 0) + 1));
+  const qual = sr.quality || (S.d.quality?.cell_profiles?.cells || []).find((x) => x.cell_id === c);
+  const qualHtml = qual ? `<div class="ev-pack"><b>Telemetry Trust Profile · ${qual.quality_score.toFixed(2)} / 100</b>
+    <div class="ev">
+      <div><span>Coverage</span><span>${qual.clean_readings}/${qual.expected_intervals} (${(qual.coverage_ratio * 100).toFixed(1)}%)</span></div>
+      <div><span>Duplicates (conflicts / KiB)</span><span>${qual.duplicates} (${qual.dup_value_conflicts} / ${qual.dup_kib_scaled})</span></div>
+      <div><span>Call attempts / drops</span><span>${fmtN(qual.call_attempts_total)} / ${fmtN(qual.drop_calls_total)} (${qual.drop_rate_pct ?? '—'}%)</span></div>
+      <div><span>Late rebuilt</span><span>${qual.late_filled} filled · ${qual.late_replaced} replaced</span></div>
+    </div>
+    <div>${qual.flags.map((f) => `<span class="flag-pill">${esc(f.replace(/_/g, ' '))}</span>`).join('')}</div>
+    <ul>${qual.limitations.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></div>` : '';
   openDrawer(`<span class="mono">${esc(c)}</span>`, `
     <div class="meta">${vend(m.vendor)} · ${m.band_mhz} MHz · ${esc(m.cluster)} · site ${esc(m.site_id)} · ${esc(m.status)}${m.decommissioned_at ? ' since ' + fmtIso(m.decommissioned_at) : ''}</div>
     <div class="ev">${Object.entries(counts).map(([k, v]) => `<div><span>${(STATUS[k] || STATUS['.']).ico} ${(STATUS[k] || STATUS['.']).label}</span><span>${v}</span></div>`).join('')}
       <div><span>Traffic</span><span>${(sr.vol_mb.reduce((a, b) => a + b, 0) / 1000).toFixed(2)} GB</span></div>
       <div><span>Counter restarts</span><span>${(sr.restarts || []).length}</span></div></div>
+    ${qualHtml}
     <h3>Status</h3><div class="strip"><span>${esc(c)}</span></div>
     <h3>Traffic, MB per 5 min</h3><div class="chart" id="cellVol"></div>
     <h3>Connected users (rrc_conn)</h3><div class="chart" id="cellRrc"></div>
@@ -787,7 +904,9 @@ function renderRulesCompare() {
 /* ---------- wiring ---------- */
 function wire() {
   $('#incFilters').addEventListener('click', (e) => { const b = e.target.closest('button[data-f]'); if (!b) return; S.incFilter = b.dataset.f; $$('#incFilters button').forEach((x) => x.classList.toggle('on', x === b)); renderIncidents(); });
+  $('#sevSel').addEventListener('change', (e) => { S.sevFilter = e.target.value; renderIncidents(); });
   $('#nightSel').addEventListener('change', (e) => { S.night = e.target.value; renderNights(); renderIncidents(); });
+  $('#trustFilters').addEventListener('click', (e) => { const b = e.target.closest('button[data-tf]'); if (!b) return; S.trustFilter = b.dataset.tf; $$('#trustFilters button').forEach((x) => x.classList.toggle('on', x === b)); renderTrustProfiles(); });
   $('#incSearch').addEventListener('input', (e) => { S.incSearch = e.target.value; renderIncidents(); });
   $('#tz').addEventListener('change', (e) => { S.tz = e.target.value; renderAll(true); });
   $('#onlyProblems').addEventListener('click', () => { S.onlyProblems = true; $('#onlyProblems').classList.add('on'); $('#allCells').classList.remove('on'); drawHeat(); });
@@ -844,6 +963,18 @@ function wire() {
     catch (err) { toast('Re-run failed', err.message, css('--critical')); }
     b.disabled = false; b.textContent = '↻ Re-run pipeline';
   });
+  $('#replayBtn').addEventListener('click', async () => {
+    const b = $('#replayBtn'), box = $('#replayBox'); b.disabled = true; b.textContent = 'Running replay…';
+    try {
+      const r = await api('/api/replay?workers=2', { method: 'POST' });
+      box.hidden = false;
+      box.innerHTML = `<div class="panel-head"><b>Fault-Injection Replay Verification · ${r.scenarios_passed}/${r.scenarios_total} passed</b><span class="mono">${esc(r.handover_ref)}</span></div>` +
+        `<table><tr><th>Scenario</th><th>Description</th><th>Status</th><th class="num">Recon err (GB)</th></tr>` +
+        r.scenarios.map((s) => `<tr><td class="mono">${esc(s.scenario_id)}</td><td>${esc(s.title)}</td><td class="${s.passed ? 'pass' : 'fail'}">${s.passed ? 'PASS' : 'FAIL'}</td><td class="num mono">${(s.traffic_reconciliation_error_gb ?? 0).toFixed(4)}</td></tr>`).join('') + `</table>`;
+      toast('Replay verification complete', `${r.scenarios_passed}/${r.scenarios_total} scenarios passed`, r.all_passed ? css('--good') : css('--critical'));
+    } catch (err) { toast('Replay failed', err.message, css('--critical')); }
+    b.disabled = false; b.textContent = '▶ Verify fault-injection replay';
+  });
   const links = $$('#jump a');
   const obs = new IntersectionObserver((ents) => ents.forEach((en) => { if (en.isIntersecting) links.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + en.target.id)); }), { rootMargin: '-140px 0px -60% 0px' });
   $$('main > section').forEach((s) => obs.observe(s));
@@ -868,7 +999,7 @@ async function init() {
     if (!S.change) $('#runSeg').hidden = true;
     const health = await api('/api/health').catch(() => ({}));
     S.staticDeploy = health.mode === 'static';
-    if (S.staticDeploy) $('#rerun').hidden = true;
+    if (S.staticDeploy) { $('#rerun').hidden = true; $('#replayBtn').hidden = true; }
     $('#resultsInfo').textContent = `Python streaming pipeline · ${S.ref.perf.workers} workers · ${fmtN(S.ref.perf.rows_per_sec)} rows/s${S.staticDeploy ? ' · computed at deploy' : ''}`;
     S.iv = S.ref.incidents.find((i) => !i.planned)?.start_iv ?? 0;
     setDoc(S.ref, 'server'); setState('idle');

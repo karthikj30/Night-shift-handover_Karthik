@@ -73,13 +73,24 @@ def prb_scales(cfg, prb_tot):
     return out
 
 
-def find_incidents(cfg, runs, cells_meta, maint, cell_series):
+def find_incidents(cfg, runs, cells_meta, maint, cell_series, scales=None, quality_by_cell=None):
     n_min = cfg["min_down_intervals"]
     step = cfg["interval_min"]
+    n = cfg["num_intervals"]
+    gb = cfg["bytes_per_gb"]
+    scales = scales or {}
+    quality_by_cell = quality_by_cell or {}
+    sev_w = cfg.get("severity_weights") or {}
+    p1_thr = sev_w.get("p1_threshold", 70)
+    p2_thr = sev_w.get("p2_threshold", 45)
+    p3_thr = sev_w.get("p3_threshold", 25)
     long_runs = [r for r in runs if r[2] - r[1] + 1 >= n_min]
     blips = [r for r in runs if r[2] - r[1] + 1 < n_min]
 
     by_site = defaultdict(list)
+    all_site_cells = defaultdict(list)
+    for cid, m in cells_meta.items():
+        all_site_cells[m["site_id"]].append(cid)
     for cid, s, e in long_runs:
         by_site[cells_meta[cid]["site_id"]].append((s, e, cid))
 
@@ -99,6 +110,7 @@ def find_incidents(cfg, runs, cells_meta, maint, cell_series):
                 g["runs"].append((cid, s, e))
             else:
                 groups.append({"s": s, "e": e, "runs": [(cid, s, e)]})
+        site_cells_all = sorted(all_site_cells.get(site, []))
         for g in groups:
             start = iv_to_utc(cfg, g["s"])
             end = iv_to_utc(cfg, g["e"] + 1)          # end of the last down interval
@@ -109,28 +121,168 @@ def find_incidents(cfg, runs, cells_meta, maint, cell_series):
                     break
             meta = cells_meta[g["runs"][0][0]]
             lost = 0.0
+            observed_bytes = 0.0
+            obs_att = 0
+            obs_drops = 0
+            usual_att = 0.0
+            restarts_near = []
+            late_in_win = []
+            missing_adj = 0
+            affected_cells = sorted({r[0] for r in g["runs"]})
             for cid, s, e in g["runs"]:
-                lost += baseline_volume(cfg, cell_series[cid], s, e)
-            incidents.append({
+                cs = cell_series[cid]
+                lost += baseline_volume(cfg, cs, s, e)
+                for iv in range(s, e + 1):
+                    if cs["avail"][iv] >= 0:
+                        observed_bytes += cs["vol"][iv]
+                        if cs.get("attempts") and cs["attempts"][iv] > 0:
+                            obs_att += cs["attempts"][iv]
+                        if cs.get("drops") and cs["drops"][iv] > 0:
+                            obs_drops += cs["drops"][iv]
+                    b_att = baseline_at(cfg, cs, iv, "attempts") if cs.get("attempts") else None
+                    usual_att += b_att or 0.0
+                for r_iv in cs.get("restarts", ()):
+                    if s <= r_iv <= min(n - 1, e + 2):
+                        restarts_near.append({"cell_id": cid, "iv": r_iv, "utc": iso(iv_to_utc(cfg, r_iv))})
+                late_ivs = (cs.get("integrity") or {}).get("late_ivs") or []
+                for l_iv in late_ivs:
+                    if max(0, s - 1) <= l_iv <= min(n - 1, e + 1):
+                        late_in_win.append({"cell_id": cid, "iv": l_iv})
+                for adj in (s - 1, e + 1):
+                    if 0 <= adj < n and cs["avail"][adj] < 0:
+                        missing_adj += 1
+
+            # Correlated sibling activity on the same site (not proven diversion)
+            sib_cells = [c for c in site_cells_all if c not in affected_cells]
+            sib_today = 0.0
+            sib_base = 0.0
+            sib_prbs = []
+            for scid in sib_cells:
+                scs = cell_series.get(scid)
+                if not scs:
+                    continue
+                sc_scale = scales.get(cells_meta[scid]["vendor"], {}).get("scale", 1.0)
+                for iv in range(g["s"], g["e"] + 1):
+                    if scs["avail"][iv] >= 0:
+                        sib_today += scs["vol"][iv]
+                        p = scs["prb"][iv]
+                        if p == p:
+                            sib_prbs.append(p * sc_scale)
+                    sib_base += baseline_at(cfg, scs, iv, "vol") or 0.0
+            sib_ratio = round(sib_today / sib_base, 2) if sib_base > 0 else None
+            sib_prb_avg = round(sum(sib_prbs) / len(sib_prbs), 2) if sib_prbs else None
+
+            dur_min = (g["e"] - g["s"] + 1) * step
+            lost_gb = round(lost / gb, 2)
+            whole_site = len(affected_cells) >= 3
+
+            # Deterministic fingerprint
+            if planned_by is not None:
+                fingerprint = "planned_maintenance_verified"
+            elif late_in_win:
+                fingerprint = "late_revealed_outage"
+            elif whole_site:
+                fingerprint = "whole_site_outage"
+            elif len(affected_cells) > 1:
+                fingerprint = "multi_cell_outage"
+            elif restarts_near:
+                fingerprint = "single_cell_outage_with_reset"
+            else:
+                fingerprint = "single_cell_outage"
+
+            # Explainable priority score (0-100) and severity tier
+            c_dur = min(35.0, (dur_min / 90.0) * 35.0)
+            c_blast = 30.0 if whole_site else (20.0 if len(affected_cells) == 2 else 10.0)
+            c_traffic = min(25.0, (lost_gb / 10.0) * 25.0)
+            c_sib = 10.0 if (sib_ratio is not None and sib_ratio >= 1.15) else (5.0 if (sib_prb_avg is not None and sib_prb_avg >= 70.0) else 0.0)
+            raw_prio = round(min(100.0, c_dur + c_blast + c_traffic + c_sib), 1)
+            if planned_by is not None:
+                priority_score = round(raw_prio * 0.35, 1)
+                severity = "planned"
+            else:
+                priority_score = raw_prio
+                if priority_score >= p1_thr:
+                    severity = "P1"
+                elif priority_score >= p2_thr:
+                    severity = "P2"
+                elif priority_score >= p3_thr:
+                    severity = "P3"
+                else:
+                    severity = "P4"
+
+            limitations = [
+                "Baseline traffic shortfall uses a single other-day comparison in a 48h window (low confidence).",
+            ]
+            if missing_adj > 0:
+                limitations.append(f"{missing_adj} adjacent interval(s) were missing telemetry and not counted as down (R4).")
+            if sib_cells:
+                limitations.append("Sibling metrics show correlated site activity only; user handover/diversion is not proved.")
+
+            inc_obj = {
                 "site_id": site,
                 "cluster": meta["cluster"],
                 "vendor": meta["vendor"],
                 "start_iv": g["s"], "end_iv": g["e"],
                 "start_utc": iso(start), "end_utc": iso(end),
                 "start_ist": ist(start), "end_ist": ist(end),
-                "duration_min": (g["e"] - g["s"] + 1) * step,
-                "cells": sorted({r[0] for r in g["runs"]}),
+                "duration_min": dur_min,
+                "cells": affected_cells,
                 "runs": [{"cell_id": c, "start_utc": iso(iv_to_utc(cfg, s)),
                           "end_utc": iso(iv_to_utc(cfg, e + 1)), "intervals": e - s + 1,
                           "start_iv": s, "end_iv": e}
                          for c, s, e in sorted(g["runs"], key=lambda r: (r[1], r[0]))],
-                "whole_site": len({r[0] for r in g["runs"]}) >= 3,
+                "whole_site": whole_site,
                 "night": night_of(cfg, start) or night_of(cfg, end - timedelta(minutes=step)),
                 "planned": planned_by is not None,
                 "ticket": planned_by["ticket"] if planned_by else None,
                 "activity": planned_by["activity"] if planned_by else None,
-                "est_traffic_lost_gb": round(lost / cfg["bytes_per_gb"], 2),
-            })
+                "est_traffic_lost_gb": lost_gb,
+                "severity": severity,
+                "priority_score": priority_score,
+                "fingerprint": fingerprint,
+                "severity_components": {
+                    "duration_pts": round(c_dur, 1),
+                    "blast_radius_pts": round(c_blast, 1),
+                    "traffic_at_risk_pts": round(c_traffic, 1),
+                    "sibling_uplift_pts": round(c_sib, 1),
+                },
+                "evidence_pack": {
+                    "rule_version": cfg.get("rule_version", "1.0"),
+                    "active_rules": {
+                        "min_down_intervals": n_min,
+                        "down_when_avail_sec_at_most": cfg["down_when_avail_sec_at_most"],
+                        "missing_row_breaks_run": cfg["missing_row_breaks_run"],
+                        "merge_overlapping_on_site": cfg["merge_overlapping_on_site"],
+                        "maintenance_tz_offset_min": cfg["maintenance_tz_offset_min"],
+                    },
+                    "baseline_shortfall": {
+                        "observed_gb": round(observed_bytes / gb, 3),
+                        "baseline_expected_gb": lost_gb,
+                        "est_traffic_lost_gb": lost_gb,
+                        "estimation_method": "same_time_other_day_pm_slots",
+                        "confidence_label": "low_confidence_48h_single_prior_day",
+                    },
+                    "sibling_context": {
+                        "sibling_cells": sib_cells,
+                        "siblings_traffic_ratio": sib_ratio,
+                        "siblings_prb_avg_pct": sib_prb_avg,
+                        "note": "Correlated sibling uplift/load on the same tower; not proven traffic diversion.",
+                    },
+                    "telemetry_quality": {
+                        "cell_quality_scores": {c: quality_by_cell[c]["quality_score"] for c in affected_cells if c in quality_by_cell},
+                        "restarts_near_window": restarts_near,
+                        "missing_adjacent_intervals": missing_adj,
+                        "late_intervals_in_window": late_in_win,
+                    },
+                    "call_kpi_context": {
+                        "usual_call_attempts": round(usual_att, 1),
+                        "observed_call_attempts": obs_att,
+                        "observed_drop_calls": obs_drops,
+                    },
+                    "limitations": limitations,
+                },
+            }
+            incidents.append(inc_obj)
     incidents.sort(key=lambda x: (x["start_iv"], x["site_id"]))
     for i, inc in enumerate(incidents, 1):
         inc["id"] = f"INC-{i:03d}"
@@ -180,7 +332,7 @@ def baseline_volume(cfg, series, s, e):
     return tot
 
 
-def find_sleeping(cfg, cells_meta, cell_series, prb_scale):
+def find_sleeping(cfg, cells_meta, cell_series, prb_scale, quality_by_cell=None):
     """A cell is asleep when, for a sustained stretch, it reports itself
     available (avail_sec > 0) yet carries no traffic and has no connected
     users, at a time of day when the same cell is normally busy (judged
@@ -191,6 +343,7 @@ def find_sleeping(cfg, cells_meta, cell_series, prb_scale):
     step = cfg["interval_min"]
     gb = cfg["bytes_per_gb"]
     spd = slots_per_day(cfg)
+    quality_by_cell = quality_by_cell or {}
     by_site = defaultdict(list)
     for cid, m in cells_meta.items():
         by_site[m["site_id"]].append(cid)
@@ -237,6 +390,9 @@ def find_sleeping(cfg, cells_meta, cell_series, prb_scale):
         sib_today = sum(cell_series[c]["vol"][iv] for c in sib if c in cell_series for iv in win)
         sib_base = sum(baseline_at(cfg, cell_series[c], iv, "vol") or 0
                        for c in sib if c in cell_series for iv in win)
+        att_total = sum(max(0, s["attempts"][iv]) for iv in win) if s.get("attempts") else 0
+        drops_total = sum(max(0, s["drops"][iv]) for iv in win) if s.get("drops") else 0
+        usual_att = [baseline_at(cfg, s, iv, "attempts") or 0.0 for iv in win] if s.get("attempts") else []
         day = st // spd
         d0, d1 = day * spd, min(n, (day + 1) * spd)
         rec = {
@@ -251,9 +407,19 @@ def find_sleeping(cfg, cells_meta, cell_series, prb_scale):
             "rrc_total": sum(max(0, s["rrc"][iv]) for iv in win),
             "usual_traffic_gb": round(b["bvol"] / gb, 2),
             "usual_rrc_avg": round(b["brrc"] / b["n"], 1),
+            "call_attempts_total": att_total,
+            "drop_calls_total": drops_total,
+            "usual_call_attempts_avg": round(sum(usual_att) / len(usual_att), 1) if usual_att else None,
             "prb_avg_pct": round(sum(prb_today) / len(prb_today), 2) if prb_today else None,
+            "cell_quality_score": quality_by_cell[cid]["quality_score"] if cid in quality_by_cell else None,
             "siblings": sib,
             "siblings_traffic_ratio": round(sib_today / sib_base, 2) if sib_base else None,
+            "estimation_method": "same_time_other_day_pm_slots",
+            "confidence_label": "single_prior_day_baseline_48h",
+            "limitations": [
+                "48-hour dataset provides a single comparison day; multi-week seasonal baseline is recommended for production.",
+                "Sibling ratio indicates correlated same-site volume, not proven user handover.",
+            ],
             "day_start_iv": d0,
             "series_today_mb": [round(s["vol"][i] / 1e6, 1) if s["avail"][i] >= 0 else None
                                 for i in range(d0, d1)],
@@ -266,6 +432,39 @@ def find_sleeping(cfg, cells_meta, cell_series, prb_scale):
         r.pop("series_today_mb")
         r.pop("series_usual_mb")
     return suspects, near[:15]
+
+
+def build_impact_summary(cfg, incidents, sleeping, quality_report):
+    unplanned = [i for i in incidents if not i["planned"]]
+    planned = [i for i in incidents if i["planned"]]
+    un_lost = round(sum(i["est_traffic_lost_gb"] for i in unplanned), 2)
+    pl_lost = round(sum(i["est_traffic_lost_gb"] for i in planned), 2)
+    sl_lost = round(sum(max(0.0, s["usual_traffic_gb"] - s["traffic_gb"]) for s in sleeping), 2)
+    top_inc = sorted(unplanned, key=lambda x: (-x["priority_score"], -x["est_traffic_lost_gb"]))[:5]
+    top_slp = sorted(sleeping, key=lambda x: -x["usual_traffic_gb"])[:5]
+    sev_counts = {lvl: sum(1 for i in unplanned if i["severity"] == lvl) for lvl in ("P1", "P2", "P3", "P4")}
+    return {
+        "rule_version": cfg.get("rule_version", "1.0"),
+        "estimation_method": "same_time_other_day_pm_slots",
+        "confidence_label": "low_confidence_48h_single_prior_day",
+        "disclaimer": "Estimated baseline traffic shortfall proxy, not measured lost traffic, revenue, or subscriber impact.",
+        "unplanned_est_traffic_lost_gb": un_lost,
+        "planned_est_traffic_lost_gb": pl_lost,
+        "sleeping_est_traffic_lost_gb": sl_lost,
+        "total_unplanned_shortfall_gb": round(un_lost + sl_lost, 2),
+        "severity_breakdown": sev_counts,
+        "telemetry_trust": quality_report["summary"],
+        "top_priority_incidents": [
+            {"id": i["id"], "site_id": i["site_id"], "severity": i["severity"], "priority_score": i["priority_score"],
+             "fingerprint": i["fingerprint"], "duration_min": i["duration_min"], "est_traffic_lost_gb": i["est_traffic_lost_gb"]}
+            for i in top_inc
+        ],
+        "top_sleeping_impact": [
+            {"cell_id": s["cell_id"], "site_id": s["site_id"], "silent_minutes": s["silent_minutes"],
+             "usual_traffic_gb": s["usual_traffic_gb"], "usual_rrc_avg": s["usual_rrc_avg"]}
+            for s in top_slp
+        ],
+    }
 
 
 def build_status_matrix(cfg, cells_meta, cell_series, incidents, sleeping):

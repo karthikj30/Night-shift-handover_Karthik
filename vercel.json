@@ -5,8 +5,14 @@
   "buildCommand": "python3 tools/export_static.py --workers 4",
   "outputDirectory": "public",
   "rewrites": [
+    { "source": "/api/change/incidents/:id/evidence", "destination": "/api/change/incidents/:id/evidence.json" },
+    { "source": "/api/change/quality/cells", "destination": "/api/change/quality/cells.json" },
+    { "source": "/api/change/impact/summary", "destination": "/api/change/impact/summary.json" },
     { "source": "/api/change/cell/:id", "destination": "/api/change/cell/:id.json" },
     { "source": "/api/change/:name", "destination": "/api/change/:name.json" },
+    { "source": "/api/incidents/:id/evidence", "destination": "/api/incidents/:id/evidence.json" },
+    { "source": "/api/quality/cells", "destination": "/api/quality/cells.json" },
+    { "source": "/api/impact/summary", "destination": "/api/impact/summary.json" },
     { "source": "/api/cell/:id", "destination": "/api/cell/:id.json" },
     { "source": "/api/:name", "destination": "/api/:name.json" }
   ],

@@ -7,18 +7,18 @@ self.onmessage = (e) => {
   if (m.type === 'batch') {
     part.ingest(m.lines, m.closeIv);
     const d = part.drain();
-    self.postMessage({ type: 'ack', delta: d, closedUpto: part.closedUpto, buffered: part.buffered, stats: part.stats }, [d.buffer]);
+    self.postMessage({ type: 'ack', delta: d, closedUpto: part.closedUpto, buffered: part.buffered, stats: part.stats, integrity: part.exportIntegrity() }, [d.buffer]);
     return;
   }
   if (m.type === 'late') {
     part.ingestLate(m.lines);
     const d = part.drain();
-    self.postMessage({ type: 'ack', delta: d, closedUpto: part.closedUpto, buffered: part.buffered, stats: part.stats }, [d.buffer]);
+    self.postMessage({ type: 'ack', delta: d, closedUpto: part.closedUpto, buffered: part.buffered, stats: part.stats, integrity: part.exportIntegrity() }, [d.buffer]);
     return;
   }
   if (m.type === 'end') {
     part.finish();
     const d = part.drain();
-    self.postMessage({ type: 'done', delta: d, closedUpto: part.closedUpto, buffered: 0, stats: part.stats }, [d.buffer]);
+    self.postMessage({ type: 'done', delta: d, closedUpto: part.closedUpto, buffered: 0, stats: part.stats, integrity: part.exportIntegrity() }, [d.buffer]);
   }
 };

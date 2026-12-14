@@ -67,7 +67,7 @@
       let lastTick = 0, firstIv = null, paceStart = null, pausedFor = 0;
 
       const onMsg = (w) => (e) => {
-        const m = e.data; store.apply(m.delta); closed[w] = m.closedUpto; buffered[w] = m.buffered; wstats[w] = m.stats;
+        const m = e.data; store.apply(m.delta); store.applyIntegrity(m.integrity); closed[w] = m.closedUpto; buffered[w] = m.buffered; wstats[w] = m.stats;
         if (m.type === 'ack') inFlight[w]--; else doneCount++;
         wake();
       };

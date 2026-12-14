@@ -42,8 +42,15 @@
       start_ms: local(r.start_ist) - pb, end_ms: local(r.end_ist) + pa }));
   }
 
+  const DEFAULT_QUALITY_WEIGHTS = {
+    missing_penalty_max: 50, conflict_penalty_each: 1, conflict_penalty_max: 10,
+    restart_penalty_each: 3, restart_penalty_max: 15, empty_prb_penalty_max: 10,
+    late_replaced_penalty_each: 1, late_replaced_penalty_max: 5,
+  };
+  const emptyInteg = () => ({ duplicates: 0, dup_value_conflicts: 0, dup_kib_scaled: 0, empty_prb: 0, late_filled: 0, late_replaced: 0, late_ignored: 0, late_ivs: [] });
+
   /* ---------------- worker side: one partition of sites ---------------- */
-  // finalized reading = 8 numbers: cellIdx, iv, statusCode, vol, rrc, avail, prb(NaN=empty), restart(0/1)
+  // finalized reading = 10 numbers: cellIdx, iv, statusCode, vol, rrc, avail, prb(NaN=empty), restart(0/1), drops, attempts
   class Partition {
     constructor(cfg, cols, cellIndex) {
       this.n = cfg.num_intervals; this.startMs = parseUtc(cfg.start_utc); this.stepMs = cfg.interval_min * 60000;
@@ -52,9 +59,15 @@
       this.open = new Map(); this.closedUpto = 0; this.last = new Map(); this.out = []; this.buffered = 0; this.ivCache = new Map();
       this.kept = new Map();      // cid -> kept clean readings per interval (for the correction feed)
       this.pending = new Map();   // cid -> Map(iv -> row): late rows for closed intervals
+      this.integ = new Map();     // cid -> per-cell integrity counters
       this.stats = { rows_in: 0, too_late: 0, out_of_range: 0, unknown_cell: 0, bad_rows: 0, duplicates: 0, dup_value_conflicts: 0,
         dup_kib_scaled: 0, clean: 0, restarts: 0, max_open_intervals: 0, max_buffered_rows: 0,
         late_rows: 0, late_filled: 0, late_replaced: 0, late_ignored: 0, late_open: 0, late_cells: 0 };
+    }
+    cellInteg(cid) {
+      let g = this.integ.get(cid);
+      if (!g) { g = emptyInteg(); this.integ.set(cid, g); }
+      return g;
     }
     iv(ts) { let v = this.ivCache.get(ts); if (v === undefined) { const t = parseUtc(ts); v = Number.isNaN(t) ? NaN : Math.floor((t - this.startMs) / this.stepMs); this.ivCache.set(ts, v); } return v; }
     parse(raw) {
@@ -64,10 +77,12 @@
       const seq = Number(p[c.ingest_seq]), dl = Number(p[c.dl_bytes_total]), ps = p[c.prb_util];
       const prb = ps === '' || ps === undefined ? null : Number(ps);
       const rrc = p[c.rrc_conn] ? Number(p[c.rrc_conn]) : 0, avail = Number(p[c.avail_sec]);
-      if (cid === undefined || Number.isNaN(iv) || !Number.isFinite(seq) || !Number.isFinite(dl) || !Number.isFinite(avail) || (prb !== null && Number.isNaN(prb)) || Number.isNaN(rrc)) { st.bad_rows++; return null; }
+      const drp = c.drop_calls !== undefined && p[c.drop_calls] ? Number(p[c.drop_calls]) : 0;
+      const att = c.call_attempts !== undefined && p[c.call_attempts] ? Number(p[c.call_attempts]) : 0;
+      if (cid === undefined || Number.isNaN(iv) || !Number.isFinite(seq) || !Number.isFinite(dl) || !Number.isFinite(avail) || (prb !== null && Number.isNaN(prb)) || Number.isNaN(rrc) || Number.isNaN(drp) || Number.isNaN(att)) { st.bad_rows++; return null; }
       if (!(cid in this.cellIndex)) { st.unknown_cell++; return null; }
       if (iv < 0 || iv >= this.n) { st.out_of_range++; return null; }
-      return [cid, iv, [seq, dl, prb, rrc, avail]];
+      return [cid, iv, [seq, dl, prb, rrc, avail, drp, att]];
     }
     mergeOpen(cid, iv, row) {
       const st = this.stats;
@@ -75,9 +90,13 @@
       const prev = b.get(cid);
       if (!prev) { b.set(cid, row); this.buffered++; return; }
       st.duplicates++; // R1: highest ingest_seq wins
+      const cg = this.cellInteg(cid); cg.duplicates++;
       const [win, lose] = row[0] > prev[0] ? [row, prev] : [prev, row];
       b.set(cid, win);
-      if (win[1] !== lose[1]) { st.dup_value_conflicts++; if (lose[1] && win[1] / lose[1] >= 1000 && win[1] / lose[1] <= 1030) st.dup_kib_scaled++; }
+      if (win[1] !== lose[1]) {
+        st.dup_value_conflicts++; cg.dup_value_conflicts++;
+        if (lose[1] && win[1] / lose[1] >= 1000 && win[1] / lose[1] <= 1030) { st.dup_kib_scaled++; cg.dup_kib_scaled++; }
+      }
     }
     ingest(lines, closeIv) {
       const st = this.stats;
@@ -97,14 +116,17 @@
       for (const raw of lines) {
         const r = this.parse(raw); if (!r) continue;
         const [cid, iv, row] = r; st.late_rows++;
+        const cg = this.cellInteg(cid);
         if (iv >= this.closedUpto) {            // still open: an ordinary R1 merge
           st.late_open++;
           const prev = this.open.get(iv)?.get(cid);
-          if (!prev) st.late_filled++; else if (row[0] > prev[0]) st.late_replaced++; else st.late_ignored++;
+          if (!prev) { st.late_filled++; cg.late_filled++; cg.late_ivs.push(iv); }
+          else if (row[0] > prev[0]) { st.late_replaced++; cg.late_replaced++; cg.late_ivs.push(iv); }
+          else { st.late_ignored++; cg.late_ignored++; }
           this.mergeOpen(cid, iv, row); continue;
         }
         let h = this.pending.get(cid); if (!h) { h = new Map(); this.pending.set(cid, h); }
-        const prev = h.get(iv); if (prev) st.duplicates++;
+        const prev = h.get(iv); if (prev) { st.duplicates++; cg.duplicates++; }
         if (!prev || row[0] > prev[0]) h.set(iv, row);
       }
     }
@@ -117,34 +139,48 @@
       const b = this.open.get(iv); if (!b) return; this.open.delete(iv); this.buffered -= b.size;
       for (const [cid, row] of b) {
         const k = this.keep(cid); k.seq[iv] = row[0]; k.row[iv] = row;
-        const [, dl, prb, rrc, avail] = row; const last = this.last.get(cid);
+        const [, dl, prb, rrc, avail, drp, att] = row; const last = this.last.get(cid);
+        const cg = this.cellInteg(cid);
+        if (prb === null || Number.isNaN(prb)) cg.empty_prb++;
         let vol, restart = 0;
         if (last === undefined) vol = 0; else if (dl < last) { vol = dl; restart = 1; this.stats.restarts++; } else vol = dl - last; // R3
         this.last.set(cid, dl); this.stats.clean++;
         const code = avail <= this.downAt ? C_DOWN : (avail >= this.full ? C_UP : C_PARTIAL); // R4
-        this.out.push(this.cellIndex[cid], iv, code, vol, rrc, avail, prb === null ? NaN : prb, restart);
+        this.out.push(this.cellIndex[cid], iv, code, vol, rrc, avail, prb === null ? NaN : prb, restart, drp, att);
       }
     }
     /* Merge held late rows into a cell's kept readings (R1) and re-emit the whole cell in time order. */
     rebuild(cid) {
-      const st = this.stats, k = this.keep(cid), n = this.n;
+      const st = this.stats, k = this.keep(cid), n = this.n, cg = this.cellInteg(cid);
       let old = 0; for (let iv = 0; iv < n; iv++) if (k.seq[iv] >= 0) old++;
       let oldRestarts = 0, prevDl;
       for (let iv = 0; iv < n; iv++) if (k.seq[iv] >= 0) { const dl = k.row[iv][1]; if (prevDl !== undefined && dl < prevDl) oldRestarts++; prevDl = dl; }
+      const lateIvs = new Set(cg.late_ivs);
       for (const [iv, row] of this.pending.get(cid)) {
-        if (k.seq[iv] < 0) { st.late_filled++; } else if (row[0] > k.seq[iv]) { st.late_replaced++; st.duplicates++; } else { st.late_ignored++; st.duplicates++; continue; }
+        if (k.seq[iv] < 0) { st.late_filled++; cg.late_filled++; lateIvs.add(iv); }
+        else if (row[0] > k.seq[iv]) {
+          st.late_replaced++; st.duplicates++; cg.late_replaced++; cg.duplicates++; lateIvs.add(iv);
+          if (row[1] !== k.row[iv][1]) { st.dup_value_conflicts++; cg.dup_value_conflicts++; if (k.row[iv][1] && row[1] / k.row[iv][1] >= 1000 && row[1] / k.row[iv][1] <= 1030) { st.dup_kib_scaled++; cg.dup_kib_scaled++; } }
+        } else {
+          st.late_ignored++; st.duplicates++; cg.late_ignored++; cg.duplicates++;
+          if (row[1] !== k.row[iv][1]) { st.dup_value_conflicts++; cg.dup_value_conflicts++; if (row[1] && k.row[iv][1] / row[1] >= 1000 && k.row[iv][1] / row[1] <= 1030) { st.dup_kib_scaled++; cg.dup_kib_scaled++; } }
+          continue;
+        }
         k.seq[iv] = row[0]; k.row[iv] = row;
       }
+      cg.late_ivs = [...lateIvs].sort((a, b) => a - b);
+      cg.empty_prb = 0;
       st.clean -= old; st.restarts -= oldRestarts;
       let last;
       for (let iv = 0; iv < n; iv++) {
         if (k.seq[iv] < 0) continue;
-        const [, dl, prb, rrc, avail] = k.row[iv];
+        const [, dl, prb, rrc, avail, drp, att] = k.row[iv];
+        if (prb === null || Number.isNaN(prb)) cg.empty_prb++;
         let vol, restart = 0;
         if (last === undefined) vol = 0; else if (dl < last) { vol = dl; restart = 1; st.restarts++; } else vol = dl - last;
         last = dl; st.clean++;
         const code = avail <= this.downAt ? C_DOWN : (avail >= this.full ? C_UP : C_PARTIAL);
-        this.out.push(this.cellIndex[cid], iv, code, vol, rrc, avail, prb === null || Number.isNaN(prb) ? NaN : prb, restart);
+        this.out.push(this.cellIndex[cid], iv, code, vol, rrc, avail, prb === null || Number.isNaN(prb) ? NaN : prb, restart, drp, att);
       }
       this.last.set(cid, last);
     }
@@ -155,6 +191,7 @@
       this.stats.late_cells = this.pending.size;
     }
     drain() { const a = Float64Array.from(this.out); this.out = []; return a; }
+    exportIntegrity() { const o = {}; for (const [cid, g] of this.integ) o[cid] = { ...g, late_ivs: g.late_ivs.slice() }; return o; }
   }
 
   /* ---------------- main side: merged store of finalized readings ---------------- */
@@ -164,18 +201,24 @@
       this.index = {}; cellList.forEach((c, i) => (this.index[c.cell_id] = i));
       this.status = new Uint8Array(C * n).fill(C_MISSING); this.vol = new Float64Array(C * n); this.rrc = new Int32Array(C * n).fill(-1);
       this.avail = new Int32Array(C * n).fill(-1); this.prb = new Float64Array(C * n).fill(NaN); this.restart = new Uint8Array(C * n);
+      this.drops = new Int32Array(C * n).fill(-1); this.attempts = new Int32Array(C * n).fill(-1);
+      this.integrity = {};
       this.edge = 0;
     }
     apply(a) {
       const n = this.n;
-      for (let k = 0; k < a.length; k += 8) {
+      for (let k = 0; k < a.length; k += 10) {
         const o = a[k] * n + a[k + 1];
-        this.status[o] = a[k + 2]; this.vol[o] = a[k + 3]; this.rrc[o] = a[k + 4]; this.avail[o] = a[k + 5]; this.prb[o] = a[k + 6]; this.restart[o] = a[k + 7];
+        this.status[o] = a[k + 2]; this.vol[o] = a[k + 3]; this.rrc[o] = a[k + 4]; this.avail[o] = a[k + 5];
+        this.prb[o] = a[k + 6]; this.restart[o] = a[k + 7]; this.drops[o] = a[k + 8]; this.attempts[o] = a[k + 9];
       }
     }
+    applyIntegrity(map) { if (map) Object.assign(this.integrity, map); }
     series(i) {
       const n = this.n, o = i * n;
-      return { status: this.status.subarray(o, o + n), vol: this.vol.subarray(o, o + n), rrc: this.rrc.subarray(o, o + n), avail: this.avail.subarray(o, o + n), prb: this.prb.subarray(o, o + n), restart: this.restart.subarray(o, o + n) };
+      return { status: this.status.subarray(o, o + n), vol: this.vol.subarray(o, o + n), rrc: this.rrc.subarray(o, o + n),
+        avail: this.avail.subarray(o, o + n), prb: this.prb.subarray(o, o + n), restart: this.restart.subarray(o, o + n),
+        drops: this.drops.subarray(o, o + n), attempts: this.attempts.subarray(o, o + n) };
     }
   }
 
@@ -210,6 +253,101 @@
     return out;
   }
 
+  function median(arr) {
+    if (!arr.length) return null;
+    const s = arr.slice().sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+
+  function buildCellQualityProfiles(cfg, store, ser, scales) {
+    const w = Object.assign({}, DEFAULT_QUALITY_WEIGHTS, cfg.quality_weights || {});
+    const n = store.n, startMs = parseUtc(cfg.start_utc), stepMs = cfg.interval_min * 60000;
+    const profiles = [];
+    store.cells.forEach((meta, i) => {
+      const cid = meta.cell_id, s = ser[i];
+      const expected = meta.decommissioned_at ? Math.max(0, Math.min(n, Math.floor((parseUtc(meta.decommissioned_at) - startMs) / stepMs))) : n;
+      let clean = 0, restarts = 0, dropsTot = 0, attTot = 0;
+      for (let iv = 0; iv < n; iv++) {
+        if (s.avail[iv] >= 0) clean++;
+        if (s.restart[iv]) restarts++;
+        if (s.drops[iv] > 0) dropsTot += s.drops[iv];
+        if (s.attempts[iv] > 0) attTot += s.attempts[iv];
+      }
+      const integ = store.integrity[cid] || emptyInteg();
+      const missing = Math.max(0, expected - clean);
+      const coverage = expected > 0 ? rN(clean / expected, 4) : 1.0;
+      const dups = integ.duplicates || 0, conflicts = integ.dup_value_conflicts || 0, kib = integ.dup_kib_scaled || 0;
+      const emptyPrb = integ.empty_prb || 0, lateFilled = integ.late_filled || 0, lateReplaced = integ.late_replaced || 0, lateIgnored = integ.late_ignored || 0;
+      const missPen = r2(expected > 0 ? Math.min(w.missing_penalty_max, (missing / expected) * 100) : 0);
+      const confPen = r2(Math.min(w.conflict_penalty_max, conflicts * w.conflict_penalty_each));
+      const rstPen = r2(Math.min(w.restart_penalty_max, restarts * w.restart_penalty_each));
+      const prbPen = r2(clean > 0 ? Math.min(w.empty_prb_penalty_max, (emptyPrb / clean) * 100) : 0);
+      const latePen = r2(Math.min(w.late_replaced_penalty_max, lateReplaced * w.late_replaced_penalty_each));
+      const score = r2(Math.max(0, Math.min(100, 100 - (missPen + confPen + rstPen + prbPen + latePen))));
+      const flags = [];
+      if (meta.decommissioned_at) flags.push('decommissioned');
+      if (expected > 0 && coverage < 0.98) flags.push('low_coverage');
+      if (kib > 0) flags.push('kib_duplicate_seen');
+      if (conflicts > 0) flags.push('value_conflict_seen');
+      if (restarts > 0) flags.push('counter_reset');
+      if (emptyPrb > 0) flags.push('empty_prb_seen');
+      if (lateFilled + lateReplaced > 0) flags.push('late_rebuilt');
+      if ((scales[meta.vendor] || {}).scale !== 1) flags.push('fraction_prb_vendor');
+      const limitations = [];
+      if (missing > 0) limitations.push(`${missing} missing interval(s) treated as unknown telemetry, not outages (R4).`);
+      if (restarts > 0) limitations.push(`${restarts} counter reset(s); hidden traffic inside an unobserved gap cannot be recovered.`);
+      if (kib > 0) limitations.push(`${kib} duplicate(s) carried KiB-scaled values rejected via R1.`);
+      if (!limitations.length) limitations.push('Complete telemetry with no unresolved counter or duplicate anomalies.');
+      profiles.push({
+        cell_id: cid, site_id: meta.site_id, cluster: meta.cluster, vendor: meta.vendor,
+        expected_intervals: expected, clean_readings: clean, missing_intervals: missing, coverage_ratio: coverage,
+        duplicates: dups, dup_value_conflicts: conflicts, dup_kib_scaled: kib, restarts, empty_prb_count: emptyPrb,
+        late_filled: lateFilled, late_replaced: lateReplaced, late_ignored: lateIgnored,
+        call_attempts_total: attTot, drop_calls_total: dropsTot, drop_rate_pct: attTot > 0 ? rN((dropsTot / attTot) * 100, 3) : null,
+        quality_score: score,
+        components: { missing_penalty: missPen, conflict_penalty: confPen, restart_penalty: rstPen, empty_prb_penalty: prbPen, late_replaced_penalty: latePen },
+        flags, limitations,
+      });
+    });
+    profiles.sort((a, b) => a.quality_score - b.quality_score || (a.cell_id < b.cell_id ? -1 : a.cell_id > b.cell_id ? 1 : 0));
+    const scores = profiles.map((p) => p.quality_score);
+    const summary = {
+      total_cells: profiles.length,
+      mean_score: scores.length ? r2(scores.reduce((a, b) => a + b, 0) / scores.length) : 0,
+      min_score: scores.length ? Math.min(...scores) : 0,
+      cells_below_95: profiles.filter((p) => p.quality_score < 95).length,
+      cells_with_kib_duplicates: profiles.filter((p) => p.dup_kib_scaled > 0).length,
+      cells_with_restarts: profiles.filter((p) => p.restarts > 0).length,
+      cells_late_rebuilt: profiles.filter((p) => p.late_filled + p.late_replaced > 0).length,
+      cells_low_coverage: profiles.filter((p) => p.flags.includes('low_coverage')).length,
+      note: 'Descriptive telemetry integrity score (0-100); not a predictive probability of failure.',
+    };
+    return { weights: w, summary, cells: profiles };
+  }
+
+  function buildMultiKpiScreening(store, ser) {
+    const eligible = [];
+    store.cells.forEach((meta, i) => {
+      const s = ser[i]; let att = 0, drp = 0;
+      for (let iv = 0; iv < store.n; iv++) { if (s.attempts[iv] > 0) att += s.attempts[iv]; if (s.drops[iv] > 0) drp += s.drops[iv]; }
+      if (att >= 100) eligible.push([meta.cell_id, meta, drp, att, (drp / att) * 100]);
+    });
+    if (!eligible.length) return { metric: 'call_drop_rate_pct', cells_evaluated: 0, median_pct: null, mad_pct: null, z_threshold: 3.5, flagged_cells: [], note: 'No cells met the minimum call_attempts >= 100 screening threshold.' };
+    const rates = eligible.map((x) => x[4]), med = median(rates), mad = median(rates.map((r) => Math.abs(r - med)));
+    const flagged = [];
+    eligible.forEach(([cid, meta, drp, att, rate]) => {
+      const z = mad > 0 ? 0.6745 * (rate - med) / mad : 0;
+      if (z >= 3.5) flagged.push({ cell_id: cid, site_id: meta.site_id, vendor: meta.vendor, drop_rate_pct: rN(rate, 3), drop_calls: drp, call_attempts: att, mad_z: r2(z) });
+    });
+    flagged.sort((a, b) => b.mad_z - a.mad_z);
+    return {
+      metric: 'call_drop_rate_pct', cells_evaluated: eligible.length, median_pct: rN(med, 3), mad_pct: rN(mad, 3), z_threshold: 3.5, flagged_cells: flagged,
+      note: `Evaluated ${eligible.length} active cells (call_attempts >= 100). Median drop rate ${med.toFixed(3)}% (MAD ${mad.toFixed(3)}%). ` +
+        (flagged.length ? `${flagged.length} cell(s) exceeded robust MAD Z >= 3.5.` : 'No cells exceeded robust MAD Z >= 3.5; call-drop behaviour is uniform across active cells.'),
+    };
+  }
+
   /* Build the full results document from the store. edge = intervals final so far
      (n when the run is complete); live runs mark incidents touching the edge as ongoing. */
   function detect(cfg, store, maint, ctx) {
@@ -235,6 +373,9 @@
       }
     });
     const scales = prbScales(cfg, prbTot);
+    const qualityCells = buildCellQualityProfiles(cfg, store, ser, scales);
+    const qualityByCell = {}; qualityCells.cells.forEach((c) => (qualityByCell[c.cell_id] = c));
+    const multiKpi = buildMultiKpiScreening(store, ser);
 
     // R5 runs
     const breaks = cfg.missing_row_breaks_run, runs = [];
@@ -255,9 +396,12 @@
     const nMin = cfg.min_down_intervals;
     const longRuns = runs.filter((r) => r[2] - r[1] + 1 >= nMin), blipRuns = runs.filter((r) => r[2] - r[1] + 1 < nMin);
     const bySite = {};
+    const allSiteCells = {}; cells.forEach((c) => (allSiteCells[c.site_id] = allSiteCells[c.site_id] || []).push(c.cell_id));
     longRuns.forEach(([cid, s, e]) => (bySite[meta[cid].site_id] = bySite[meta[cid].site_id] || []).push([s, e, cid]));
     const windows = {}; maint.forEach((w) => (windows[w.site_id] = windows[w.site_id] || []).push(w));
     const baseVol = (cid, s, e) => { const sr = ser[store.index[cid]]; let t = 0; for (let iv = s; iv <= e; iv++) t += baselineAt(cfg, sr, iv, 'vol', n) || 0; return t; };
+    const sevW = cfg.severity_weights || {};
+    const p1Thr = sevW.p1_threshold ?? 70, p2Thr = sevW.p2_threshold ?? 45, p3Thr = sevW.p3_threshold ?? 25;
 
     let incidents = [];
     for (const [site, rs] of Object.entries(bySite)) {
@@ -268,20 +412,67 @@
         if (g && cfg.merge_overlapping_on_site && s <= g.e) { g.e = Math.max(g.e, e); g.runs.push([cid, s, e]); }
         else groups.push({ s, e, runs: [[cid, s, e]] });
       }
+      const siteCellsAll = (allSiteCells[site] || []).slice().sort();
       for (const g of groups) {
         const start = ivMs(g.s), end = ivMs(g.e + 1);
         const pb = (windows[site] || []).find((w) => w.start_ms <= start && end <= w.end_ms) || null;
         const m0 = meta[g.runs[0][0]];
-        let lost = 0; g.runs.forEach(([cid, s, e]) => (lost += baseVol(cid, s, e)));
+        let lost = 0, observedBytes = 0, obsAtt = 0, obsDrops = 0, usualAtt = 0, missingAdj = 0;
+        const restartsNear = [], lateInWin = [];
         const cellSet = [...new Set(g.runs.map((r) => r[0]))].sort();
+        g.runs.forEach(([cid, s, e]) => {
+          lost += baseVol(cid, s, e);
+          const cs = ser[store.index[cid]];
+          for (let iv = s; iv <= e; iv++) {
+            if (cs.avail[iv] >= 0) { observedBytes += cs.vol[iv]; if (cs.attempts[iv] > 0) obsAtt += cs.attempts[iv]; if (cs.drops[iv] > 0) obsDrops += cs.drops[iv]; }
+            usualAtt += baselineAt(cfg, cs, iv, 'attempts', n) || 0;
+          }
+          for (let rIv = s; rIv <= Math.min(n - 1, e + 2); rIv++) if (cs.restart[rIv]) restartsNear.push({ cell_id: cid, iv: rIv, utc: isoUtc(ivMs(rIv)) });
+          const lIvs = (store.integrity[cid] || {}).late_ivs || [];
+          lIvs.forEach((lIv) => { if (lIv >= Math.max(0, s - 1) && lIv <= Math.min(n - 1, e + 1)) lateInWin.push({ cell_id: cid, iv: lIv }); });
+          [s - 1, e + 1].forEach((adj) => { if (adj >= 0 && adj < n && cs.avail[adj] < 0) missingAdj++; });
+        });
+        const sibCells = siteCellsAll.filter((c) => !cellSet.includes(c));
+        let sibToday = 0, sibBase = 0; const sibPrbs = [];
+        sibCells.forEach((scid) => {
+          const scs = ser[store.index[scid]], scScale = (scales[meta[scid].vendor] || {}).scale || 1;
+          for (let iv = g.s; iv <= g.e; iv++) {
+            if (scs.avail[iv] >= 0) { sibToday += scs.vol[iv]; if (!Number.isNaN(scs.prb[iv])) sibPrbs.push(scs.prb[iv] * scScale); }
+            sibBase += baselineAt(cfg, scs, iv, 'vol', n) || 0;
+          }
+        });
+        const sibRatio = sibBase > 0 ? r2(sibToday / sibBase) : null;
+        const sibPrbAvg = sibPrbs.length ? r2(sibPrbs.reduce((a, b) => a + b, 0) / sibPrbs.length) : null;
+        const durMin = (g.e - g.s + 1) * step, lostGb = r2(lost / gb), wholeSite = cellSet.length >= 3;
+        const fingerprint = pb ? 'planned_maintenance_verified' : lateInWin.length ? 'late_revealed_outage' : wholeSite ? 'whole_site_outage' : cellSet.length > 1 ? 'multi_cell_outage' : restartsNear.length ? 'single_cell_outage_with_reset' : 'single_cell_outage';
+        const cDur = Math.min(35, (durMin / 90) * 35), cBlast = wholeSite ? 30 : (cellSet.length === 2 ? 20 : 10);
+        const cTraffic = Math.min(25, (lostGb / 10) * 25), cSib = (sibRatio !== null && sibRatio >= 1.15) ? 10 : (sibPrbAvg !== null && sibPrbAvg >= 70 ? 5 : 0);
+        const rawPrio = rN(Math.min(100, cDur + cBlast + cTraffic + cSib), 1);
+        const priorityScore = pb ? rN(rawPrio * 0.35, 1) : rawPrio;
+        const severity = pb ? 'planned' : (priorityScore >= p1Thr ? 'P1' : priorityScore >= p2Thr ? 'P2' : priorityScore >= p3Thr ? 'P3' : 'P4');
+        const limitations = ['Baseline traffic shortfall uses a single other-day comparison in a 48h window (low confidence).'];
+        if (missingAdj > 0) limitations.push(`${missingAdj} adjacent interval(s) were missing telemetry and not counted as down (R4).`);
+        if (sibCells.length) limitations.push('Sibling metrics show correlated site activity only; user handover/diversion is not proved.');
+        const cellQualityScores = {}; cellSet.forEach((c) => { if (qualityByCell[c]) cellQualityScores[c] = qualityByCell[c].quality_score; });
         incidents.push({
           site_id: site, cluster: m0.cluster, vendor: m0.vendor, start_iv: g.s, end_iv: g.e,
           start_utc: isoUtc(start), end_utc: isoUtc(end), start_ist: istStr(start), end_ist: istStr(end),
-          duration_min: (g.e - g.s + 1) * step, cells: cellSet,
+          duration_min: durMin, cells: cellSet,
           runs: g.runs.slice().sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1)).map(([c, s, e]) => ({ cell_id: c, start_utc: isoUtc(ivMs(s)), end_utc: isoUtc(ivMs(e + 1)), intervals: e - s + 1, start_iv: s, end_iv: e })),
-          whole_site: cellSet.length >= 3, night: nightOf(cfg, start) || nightOf(cfg, end - stepMs),
+          whole_site: wholeSite, night: nightOf(cfg, start) || nightOf(cfg, end - stepMs),
           planned: !!pb, ticket: pb ? pb.ticket : null, activity: pb ? pb.activity : null,
-          est_traffic_lost_gb: r2(lost / gb), ongoing: live && g.e >= edge - 1,
+          est_traffic_lost_gb: lostGb, ongoing: live && g.e >= edge - 1,
+          severity, priority_score: priorityScore, fingerprint,
+          severity_components: { duration_pts: rN(cDur, 1), blast_radius_pts: rN(cBlast, 1), traffic_at_risk_pts: rN(cTraffic, 1), sibling_uplift_pts: rN(cSib, 1) },
+          evidence_pack: {
+            rule_version: cfg.rule_version || '1.0',
+            active_rules: { min_down_intervals: nMin, down_when_avail_sec_at_most: cfg.down_when_avail_sec_at_most, missing_row_breaks_run: cfg.missing_row_breaks_run, merge_overlapping_on_site: cfg.merge_overlapping_on_site, maintenance_tz_offset_min: cfg.maintenance_tz_offset_min },
+            baseline_shortfall: { observed_gb: rN(observedBytes / gb, 3), baseline_expected_gb: lostGb, est_traffic_lost_gb: lostGb, estimation_method: 'same_time_other_day_pm_slots', confidence_label: 'low_confidence_48h_single_prior_day' },
+            sibling_context: { sibling_cells: sibCells, siblings_traffic_ratio: sibRatio, siblings_prb_avg_pct: sibPrbAvg, note: 'Correlated sibling uplift/load on the same tower; not proven traffic diversion.' },
+            telemetry_quality: { cell_quality_scores: cellQualityScores, restarts_near_window: restartsNear, missing_adjacent_intervals: missingAdj, late_intervals_in_window: lateInWin },
+            call_kpi_context: { usual_call_attempts: rN(usualAtt, 1), observed_call_attempts: obsAtt, observed_drop_calls: obsDrops },
+            limitations,
+          },
         });
       }
     }
@@ -321,6 +512,9 @@
       const sib = bySiteCells[m.site_id].filter((x) => x !== cid);
       let sibT = 0, sibB = 0;
       sib.forEach((x) => { const ss = ser[store.index[x]]; win.forEach((iv) => { sibT += ss.vol[iv]; sibB += baselineAt(cfg, ss, iv, 'vol', n) || 0; }); });
+      const attTot = win.reduce((a, iv) => a + Math.max(0, s.attempts[iv]), 0);
+      const drpTot = win.reduce((a, iv) => a + Math.max(0, s.drops[iv]), 0);
+      const usualAttAvg = rN(win.reduce((a, iv) => a + (baselineAt(cfg, s, iv, 'attempts', n) || 0), 0) / win.length, 1);
       const day = Math.floor(b.s / spd), d0 = day * spd, d1 = Math.min(n, (day + 1) * spd);
       const rec = {
         cell_id: cid, site_id: m.site_id, cluster: m.cluster, vendor: m.vendor, band_mhz: m.band_mhz, start_iv: b.s, end_iv: b.e,
@@ -328,9 +522,13 @@
         silent_intervals: b.n, silent_minutes: b.n * step, avg_avail_sec: rN(win.reduce((a, iv) => a + s.avail[iv], 0) / win.length, 1),
         traffic_gb: rN(win.reduce((a, iv) => a + s.vol[iv], 0) / gb, 3), rrc_total: win.reduce((a, iv) => a + Math.max(0, s.rrc[iv]), 0),
         usual_traffic_gb: r2(b.bvol / gb), usual_rrc_avg: rN(b.brrc / b.n, 1),
+        call_attempts_total: attTot, drop_calls_total: drpTot, usual_call_attempts_avg: usualAttAvg,
         prb_avg_pct: prbToday.length ? r2(prbToday.reduce((a, x) => a + x, 0) / prbToday.length) : null,
-        siblings: sib, siblings_traffic_ratio: sibB ? r2(sibT / sibB) : null, day_start_iv: d0,
-        confidence: b.n >= 2 * sc.min_run_intervals ? 'high' : 'medium', ongoing: live && b.e >= edge - 1,
+        cell_quality_score: qualityByCell[cid] ? qualityByCell[cid].quality_score : null,
+        siblings: sib, siblings_traffic_ratio: sibB ? r2(sibT / sibB) : null,
+        estimation_method: 'same_time_other_day_pm_slots', confidence_label: 'single_prior_day_baseline_48h',
+        limitations: ['48-hour dataset provides a single comparison day; multi-week seasonal baseline is recommended for production.', 'Sibling ratio indicates correlated same-site volume, not proven user handover.'],
+        day_start_iv: d0, confidence: b.n >= 2 * sc.min_run_intervals ? 'high' : 'medium', ongoing: live && b.e >= edge - 1,
       };
       if (b.n >= sc.min_run_intervals) {
         rec.series_today_mb = []; rec.series_usual_mb = [];
@@ -380,6 +578,21 @@
       detail: `${st.late_rows} rows held by an offline collector arrived after their intervals were closed. They bypass R2 and are merged with R1: ${st.late_filled} filled gaps, ${st.late_replaced} replaced a kept reading, ${st.late_ignored} lost to a higher ingest_seq. ${st.late_cells} cell(s) were rebuilt from their corrected readings.` });
     if (ctx.notes) ctx.notes.forEach((t) => findings.push({ severity: 'data', title: t[0], detail: t[1] }));
 
+    const unLost = r2(unplanned.reduce((a, i) => a + i.est_traffic_lost_gb, 0));
+    const plLost = r2(incidents.filter((i) => i.planned).reduce((a, i) => a + i.est_traffic_lost_gb, 0));
+    const slLost = r2(sleeping.reduce((a, s) => a + Math.max(0, s.usual_traffic_gb - s.traffic_gb), 0));
+    const impact = {
+      rule_version: cfg.rule_version || '1.0', estimation_method: 'same_time_other_day_pm_slots', confidence_label: 'low_confidence_48h_single_prior_day',
+      disclaimer: 'Estimated baseline traffic shortfall proxy, not measured lost traffic, revenue, or subscriber impact.',
+      unplanned_est_traffic_lost_gb: unLost, planned_est_traffic_lost_gb: plLost, sleeping_est_traffic_lost_gb: slLost, total_unplanned_shortfall_gb: r2(unLost + slLost),
+      severity_breakdown: { P1: unplanned.filter((i) => i.severity === 'P1').length, P2: unplanned.filter((i) => i.severity === 'P2').length, P3: unplanned.filter((i) => i.severity === 'P3').length, P4: unplanned.filter((i) => i.severity === 'P4').length },
+      telemetry_trust: qualityCells.summary,
+      top_priority_incidents: unplanned.slice().sort((a, b) => b.priority_score - a.priority_score || b.est_traffic_lost_gb - a.est_traffic_lost_gb).slice(0, 5)
+        .map((i) => ({ id: i.id, site_id: i.site_id, severity: i.severity, priority_score: i.priority_score, fingerprint: i.fingerprint, duration_min: i.duration_min, est_traffic_lost_gb: i.est_traffic_lost_gb })),
+      top_sleeping_impact: sleeping.slice().sort((a, b) => b.usual_traffic_gb - a.usual_traffic_gb).slice(0, 5)
+        .map((s) => ({ cell_id: s.cell_id, site_id: s.site_id, silent_minutes: s.silent_minutes, usual_traffic_gb: s.usual_traffic_gb, usual_rrc_avg: s.usual_rrc_avg })),
+    };
+
     const elapsed = ctx.elapsed || 0;
     const doc = {
       handover_ref: HANDOVER_REF, generated_at: isoUtc(Date.now()), engine: 'browser', live, edge,
@@ -393,7 +606,8 @@
         prb_mean_unscaled_pct: prbRaw === null ? null : r2(prbRaw), missing_readings: missing, nights, last_night: nights.length ? nights[nights.length - 1] : null },
       perf: { workers: ctx.workers, rows: ctx.rows, ingest_seconds: rN(elapsed, 3), rows_per_sec: elapsed ? Math.round(ctx.rows / elapsed) : 0,
         detect_seconds: 0, batch_size: ctx.batch, engine: 'browser (Web Workers)' },
-      quality: { stats: st, prb_scales: scales, findings },
+      quality: { stats: st, prb_scales: scales, findings, cell_profiles: qualityCells, multi_kpi: multiKpi },
+      impact,
       change_request: ctx.changeRequest ? { ...ctx.changeRequest, late_rows: st.late_rows, late_filled: st.late_filled, late_replaced: st.late_replaced,
         late_ignored: st.late_ignored, late_cells: st.late_cells, late_into_open_intervals: st.late_open } : null,
       config: cfg, incidents, maintenance: mw, blips, sleeping, sleeping_near_misses: near.slice(0, 15).map((r) => { const x = { ...r }; return x; }),
@@ -409,8 +623,10 @@
     const i = store.index[cid]; if (i === undefined) return null;
     const s = store.series(i), m = store.cells[i], scale = ((doc.quality.prb_scales[m.vendor] || {}).scale) || 1;
     const restarts = []; s.restart.forEach((x, iv) => x && restarts.push(iv));
+    const qual = (doc.quality.cell_profiles && doc.quality.cell_profiles.cells || []).find((x) => x.cell_id === cid) || null;
     return { handover_ref: HANDOVER_REF, cell: m, status: doc.timeline.rows[i],
-      series: { vol_mb: Array.from(s.vol, (x) => rN(x / 1e6, 2)), rrc: Array.from(s.rrc), avail: Array.from(s.avail), prb: Array.from(s.prb, (x) => (Number.isNaN(x) ? null : r2(x * scale))), restarts },
+      series: { vol_mb: Array.from(s.vol, (x) => rN(x / 1e6, 2)), rrc: Array.from(s.rrc), avail: Array.from(s.avail), prb: Array.from(s.prb, (x) => (Number.isNaN(x) ? null : r2(x * scale))),
+        drops: Array.from(s.drops), attempts: Array.from(s.attempts), restarts, quality: qual },
       incidents: doc.incidents.filter((x) => x.cells.includes(cid)), sleeping: doc.sleeping.filter((x) => x.cell_id === cid) };
   }
 
@@ -433,12 +649,15 @@
     }
     L.push('## Unplanned incidents (all 48 h)');
     if (!un.length) L.push('None.');
-    un.slice().sort((x, y) => y.duration_min - x.duration_min || x.start_iv - y.start_iv).forEach((i) => L.push(`- **${i.id} ${i.site_id}** (${i.vendor}, ${i.cluster}) ${i.start_ist} to ${i.end_ist.slice(11)} - ${i.duration_min} min, ${i.whole_site ? 'whole site' : i.cells.join(', ')}. Est. ${i.est_traffic_lost_gb} GB not carried.`));
+    un.slice().sort((x, y) => (y.priority_score || 0) - (x.priority_score || 0) || y.duration_min - x.duration_min || x.start_iv - y.start_iv)
+      .forEach((i) => L.push(`- ${i.severity ? `[${i.severity}] ` : ''}**${i.id} ${i.site_id}** (${i.vendor}, ${i.cluster}) ${i.start_ist} to ${i.end_ist.slice(11)} - ${i.duration_min} min, ${i.whole_site ? 'whole site' : i.cells.join(', ')}. Est. ${i.est_traffic_lost_gb} GB not carried.`));
     L.push('', '## Planned work');
     doc.maintenance.forEach((m) => L.push(`- ${m.ticket} ${m.site_id} ${m.activity} (${m.start_ist} to ${m.end_ist.slice(11)}): ${m.outcome}${m.incidents.length ? ' -> ' + m.incidents.join(', ') : ''}`));
     L.push('', '## Sleeping cells - please raise with field team');
     doc.sleeping.forEach((c) => L.push(`- **${c.cell_id}** (${c.vendor} ${c.band_mhz} MHz) silent ${c.start_ist} to ${c.end_ist.slice(11)} (${c.silent_minutes} min). Reports avail ${c.avg_avail_sec}s/300 but 0 users and ${c.traffic_gb} GB; same time yesterday ~${c.usual_rrc_avg} users and ${c.usual_traffic_gb} GB. Sibling cells carried ${c.siblings_traffic_ratio}x their usual traffic.`));
     L.push('', '## Data notes');
+    const cp = doc.quality.cell_profiles && doc.quality.cell_profiles.summary;
+    if (cp) L.push(`- Telemetry trust index: mean ${cp.mean_score}/100 (min ${cp.min_score}); ${cp.cells_below_95} cell(s) below 95, ${cp.cells_with_kib_duplicates} with KiB-scaled duplicate warnings.`);
     doc.quality.findings.forEach((f) => L.push(`- ${f.title}: ${f.detail}`));
     return L.join('\n') + '\n';
   }

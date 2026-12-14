@@ -43,7 +43,7 @@ const ROOT = path.join(__dirname, '..');
     }
     for (let w = 0; w < K; w++) { parts[w].ingestLate(lb[w]); store.apply(parts[w].drain()); }
   }
-  for (let w = 0; w < K; w++) { parts[w].finish(); store.apply(parts[w].drain()); }
+  for (let w = 0; w < K; w++) { parts[w].finish(); store.apply(parts[w].drain()); store.applyIntegrity(parts[w].exportIntegrity()); }
   const stats = {}; parts.forEach((pp) => Object.entries(pp.stats).forEach(([k, v]) => (stats[k] = k.startsWith('max_') ? Math.max(stats[k] || 0, v) : (stats[k] || 0) + v)));
   stats.too_late += tooLate;
   const doc = core.detect(cfg, store, maint, { stats, rows, workers: K, batch: 2000, elapsed: (Date.now() - t0) / 1000 });
@@ -51,7 +51,8 @@ const ROOT = path.join(__dirname, '..');
   let ok = true;
   const cmp = (name, a, b) => { const same = JSON.stringify(a) === JSON.stringify(b); ok = ok && same; console.log(`${same ? 'OK      ' : 'MISMATCH'} ${name}${same ? '' : `\n   browser=${JSON.stringify(a)}\n   python =${JSON.stringify(b)}`}`); };
   for (const k of Object.keys(ref.answers)) cmp(k, doc.answers[k], ref.answers[k]);
-  cmp('incidents (id, site, planned, span)', doc.incidents.map((i) => [i.id, i.site_id, i.planned, i.start_iv, i.end_iv, i.cells]), ref.incidents.map((i) => [i.id, i.site_id, i.planned, i.start_iv, i.end_iv, i.cells]));
+  cmp('incidents (id, site, planned, span, severity, fingerprint)', doc.incidents.map((i) => [i.id, i.site_id, i.planned, i.start_iv, i.end_iv, i.cells, i.severity, i.fingerprint]), ref.incidents.map((i) => [i.id, i.site_id, i.planned, i.start_iv, i.end_iv, i.cells, i.severity, i.fingerprint]));
+  cmp('impact summary', { ...doc.impact, telemetry_trust: undefined }, { ...ref.impact, telemetry_trust: undefined });
   cmp('sleeping evidence', doc.sleeping.map((s) => [s.cell_id, s.start_iv, s.end_iv, s.usual_traffic_gb, s.siblings_traffic_ratio]), ref.sleeping.map((s) => [s.cell_id, s.start_iv, s.end_iv, s.usual_traffic_gb, s.siblings_traffic_ratio]));
   cmp('status matrix', doc.timeline.rows, ref.timeline.rows);
   cmp('stats', Object.fromEntries(Object.keys(ref.quality.stats).filter((k) => !k.startsWith('max_')).map((k) => [k, doc.quality.stats[k]])), Object.fromEntries(Object.keys(ref.quality.stats).filter((k) => !k.startsWith('max_')).map((k) => [k, ref.quality.stats[k]])));

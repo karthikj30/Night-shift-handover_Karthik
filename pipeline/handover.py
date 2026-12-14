@@ -32,9 +32,11 @@ def handover_markdown(doc):
     L.append("## Unplanned incidents (all 48 h)")
     if not unplanned:
         L.append("None.")
-    for i in sorted(unplanned, key=lambda x: (-x["duration_min"], x["start_iv"])):
+    for i in sorted(unplanned, key=lambda x: (-x.get("priority_score", 0), -x["duration_min"], x["start_iv"])):
         scope = "whole site" if i["whole_site"] else ", ".join(i["cells"])
-        L.append(f"- **{i['id']} {i['site_id']}** ({i['vendor']}, {i['cluster']}) {i['start_ist']} to {i['end_ist'][11:]} "
+        sev = i.get("severity", "")
+        tag = f"[{sev}] " if sev else ""
+        L.append(f"- {tag}**{i['id']} {i['site_id']}** ({i['vendor']}, {i['cluster']}) {i['start_ist']} to {i['end_ist'][11:]} "
                  f"- {i['duration_min']} min, {scope}. Est. {i['est_traffic_lost_gb']} GB not carried.")
     L.append("")
     L.append("## Planned work")
@@ -50,6 +52,9 @@ def handover_markdown(doc):
                  f"Sibling cells carried {c['siblings_traffic_ratio']}x their usual traffic.")
     L.append("")
     L.append("## Data notes")
+    cp = doc["quality"].get("cell_profiles", {}).get("summary")
+    if cp:
+        L.append(f"- Telemetry trust index: mean {cp['mean_score']}/100 (min {cp['min_score']}); {cp['cells_below_95']} cell(s) below 95, {cp['cells_with_kib_duplicates']} with KiB-scaled duplicate warnings.")
     for f in doc["quality"]["findings"]:
         L.append(f"- {f['title']}: {f['detail']}")
     return "\n".join(L) + "\n"

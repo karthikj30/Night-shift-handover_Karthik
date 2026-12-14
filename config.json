@@ -14,10 +14,26 @@
   "maintenance_pad_after_min": 0,
   "night_start_hour_local": 18,
   "night_end_hour_local": 6,
+  "rule_version": "1.0",
   "prb_fraction_vendors": [
     "CHARLIE"
   ],
   "prb_auto_detect_fraction": true,
+  "quality_weights": {
+    "missing_penalty_max": 50,
+    "conflict_penalty_each": 1,
+    "conflict_penalty_max": 10,
+    "restart_penalty_each": 3,
+    "restart_penalty_max": 15,
+    "empty_prb_penalty_max": 10,
+    "late_replaced_penalty_each": 1,
+    "late_replaced_penalty_max": 5
+  },
+  "severity_weights": {
+    "p1_threshold": 70,
+    "p2_threshold": 45,
+    "p3_threshold": 25
+  },
   "sleeping": {
     "min_run_intervals": 6,
     "baseline_min_volume_bytes": 50000000,

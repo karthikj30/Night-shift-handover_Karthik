@@ -18,41 +18,49 @@ sys.path.insert(0, ROOT)
 from pipeline import run as pipeline_run  # noqa: E402
 from server import CHANGE, OUT, State, api_route, with_ref  # noqa: E402
 
-ap = argparse.ArgumentParser()
-ap.add_argument("--workers", type=int, default=4)
-ap.add_argument("--out", default=os.path.join(ROOT, "public"))
-a = ap.parse_args()
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--out", default=os.path.join(ROOT, "public"))
+    a = ap.parse_args()
 
-pipeline_run.main(["--workers", str(a.workers)])
-pipeline_run.main(["--workers", str(a.workers), "--change-request"])
-base, change = State.read(OUT), State.read(CHANGE)
+    pipeline_run.main(["--workers", str(a.workers)])
+    pipeline_run.main(["--workers", str(a.workers), "--change-request"])
+    base, change = State.read(OUT), State.read(CHANGE)
 
-shutil.rmtree(a.out, ignore_errors=True)
-shutil.copytree(os.path.join(ROOT, "console"), a.out)
-for sub in ("api/cell", "api/change/cell", "data"):
-    os.makedirs(os.path.join(a.out, sub))
-# bundled feeds + config, so the deployed console can replay them live in the browser
-for n in ("kpi_5min.csv", "kpi_late.csv", "cells.csv", "maintenance.csv"):
-    shutil.copy(os.path.join(ROOT, "data", n), os.path.join(a.out, "data", n))
-shutil.copy(os.path.join(ROOT, "config.json"), os.path.join(a.out, "config.json"))
+    shutil.rmtree(a.out, ignore_errors=True)
+    shutil.copytree(os.path.join(ROOT, "console"), a.out)
+    for sub in ("api/cell", "api/change/cell", "api/quality", "api/change/quality",
+                "api/impact", "api/change/impact", "data"):
+        os.makedirs(os.path.join(a.out, sub))
+    # bundled feeds + config, so the deployed console can replay them live in the browser
+    for n in ("kpi_5min.csv", "kpi_late.csv", "cells.csv", "maintenance.csv"):
+        shutil.copy(os.path.join(ROOT, "data", n), os.path.join(a.out, "data", n))
+    shutil.copy(os.path.join(ROOT, "config.json"), os.path.join(a.out, "config.json"))
+
+    def write(path, obj):
+        full = os.path.join(a.out, path.lstrip("/") + ".json")
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            json.dump(with_ref(obj), f, separators=(",", ":"))
+
+    NAMES = ("results", "summary", "answers", "incidents", "maintenance", "sleeping", "timeline",
+             "traffic", "quality", "quality/cells", "impact/summary", "cells", "handover", "progress", "health")
+    for prefix in ("/api", "/api/change"):
+        doc = base[0] if prefix == "/api" else change[0]
+        for name in NAMES:
+            code, obj = api_route(base, change, f"{prefix}/{name}")
+            assert code == 200, (prefix, name)
+            if name == "health":
+                obj["mode"] = "static"
+            write(f"{prefix}/{name}", obj)
+        for c in doc["timeline"]["cells"]:
+            write(f"{prefix}/cell/{c}", api_route(base, change, f"{prefix}/cell/{c}")[1])
+        for inc in doc["incidents"]:
+            write(f"{prefix}/incidents/{inc['id']}/evidence", api_route(base, change, f"{prefix}/incidents/{inc['id']}/evidence")[1])
+    write("/api/change", api_route(base, change, "/api/change")[1])
+    print(f"static site -> {a.out} ({len(base[0]['timeline']['cells'])} cell documents per run)")
 
 
-def write(path, obj):
-    with open(os.path.join(a.out, path.lstrip("/") + ".json"), "w") as f:
-        json.dump(with_ref(obj), f, separators=(",", ":"))
-
-
-NAMES = ("results", "summary", "answers", "incidents", "maintenance", "sleeping", "timeline",
-         "traffic", "quality", "cells", "handover", "progress", "health")
-for prefix in ("/api", "/api/change"):
-    doc = base[0] if prefix == "/api" else change[0]
-    for name in NAMES:
-        code, obj = api_route(base, change, f"{prefix}/{name}")
-        assert code == 200, (prefix, name)
-        if name == "health":
-            obj["mode"] = "static"
-        write(f"{prefix}/{name}", obj)
-    for c in doc["timeline"]["cells"]:
-        write(f"{prefix}/cell/{c}", api_route(base, change, f"{prefix}/cell/{c}")[1])
-write("/api/change", api_route(base, change, "/api/change")[1])
-print(f"static site -> {a.out} ({len(base[0]['timeline']['cells'])} cell documents per run)")
+if __name__ == "__main__":
+    main()

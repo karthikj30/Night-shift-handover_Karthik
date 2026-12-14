@@ -96,6 +96,7 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
       </div>
     </div>
     <div class="answers" id="answers"></div>
+    <div class="usp-strip" id="uspStrip" hidden></div>
     <div class="cr" id="crRow" hidden>
       <div class="cr-head"><h3>After the change request</h3><span class="muted small" id="crWhat"></span></div>
       <div class="cr-grid">
@@ -112,6 +113,13 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
         <button data-f="unplanned" class="chip on">Unplanned</button>
         <button data-f="planned" class="chip">Planned</button>
         <button data-f="all" class="chip">All</button>
+        <select id="sevSel" aria-label="Severity">
+          <option value="any">All priorities</option>
+          <option value="P1">P1 Critical</option>
+          <option value="P2">P2 High</option>
+          <option value="P3">P3 Medium</option>
+          <option value="P4">P4 Low</option>
+        </select>
         <select id="nightSel" aria-label="Night"></select>
         <input id="incSearch" type="search" placeholder="Filter site, cell, vendor…  ( / )">
       </div>
@@ -171,10 +179,31 @@ try { var t = localStorage.getItem('ns-theme') || (matchMedia('(prefers-color-sc
   </section>
 
   <section class="panel" id="quality">
-    <div class="panel-head"><h2><span class="h-ico">✓</span>Data notes &amp; pipeline</h2></div>
+    <div class="panel-head">
+      <h2><span class="h-ico">✓</span>Data notes &amp; telemetry trust</h2>
+      <div class="filters">
+        <button class="btn" id="replayBtn" title="Run synthetic fault-injection verification suite on the Python pipeline">▶ Verify fault-injection replay</button>
+      </div>
+    </div>
     <div class="grid2">
       <div id="findings"></div>
       <div id="perf"></div>
+    </div>
+    <div id="replayBox" class="replay-box" hidden></div>
+    <div id="trustSection" class="trust-sec" hidden>
+      <div class="panel-head small">
+        <h3>Per-cell telemetry trust profile (lowest first)</h3>
+        <div class="filters" id="trustFilters">
+          <button class="chip on" data-tf="flagged">Flagged / &lt;95</button>
+          <button class="chip" data-tf="low_coverage">Low coverage</button>
+          <button class="chip" data-tf="counter_reset">Counter resets</button>
+          <button class="chip" data-tf="kib_duplicate_seen">KiB duplicates</button>
+          <button class="chip" data-tf="late_rebuilt">Late rebuilt</button>
+          <button class="chip" data-tf="all">All 480 cells</button>
+        </div>
+      </div>
+      <p class="hint" id="trustSummary"></p>
+      <div class="tablewrap"><table id="trustTable"></table></div>
     </div>
   </section>
 

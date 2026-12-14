@@ -19,8 +19,9 @@ import zlib
 from datetime import datetime, timezone
 
 from .common import ROOT, IntervalIndex, iso, iv_to_utc, load_cells, load_config, load_maintenance, site_of
-from .detect import (HANDOVER_REF, night_of, build_status_matrix, find_incidents, find_sleeping,
+from .detect import (HANDOVER_REF, night_of, build_impact_summary, build_status_matrix, find_incidents, find_sleeping,
                      merge_worker_results, prb_scales)
+from .quality import build_cell_quality_profiles, build_multi_kpi_screening
 from .worker import worker_main
 
 
@@ -178,9 +179,13 @@ def run(args):
     prb_cnt = sum(prb_tot[v][1] for v in prb_tot)
     prb_mean_raw = sum(prb_tot[v][0] for v in prb_tot) / prb_cnt if prb_cnt else None
 
-    incidents, mw, blips = find_incidents(cfg, runs, cells, maint, series)
-    sleeping, near = find_sleeping(cfg, cells, series, scales)
+    quality_cells = build_cell_quality_profiles(cfg, cells, series, scales)
+    quality_by_cell = {c["cell_id"]: c for c in quality_cells["cells"]}
+    multi_kpi = build_multi_kpi_screening(cfg, cells, series)
+    incidents, mw, blips = find_incidents(cfg, runs, cells, maint, series, scales, quality_by_cell)
+    sleeping, near = find_sleeping(cfg, cells, series, scales, quality_by_cell)
     matrix = build_status_matrix(cfg, cells, series, incidents, sleeping)
+    impact = build_impact_summary(cfg, incidents, sleeping, quality_cells)
     t2 = time.perf_counter()
 
     n = cfg["num_intervals"]
@@ -273,7 +278,9 @@ def run(args):
         "perf": {"workers": args.workers, "rows": rows, "ingest_seconds": round(elapsed, 3),
                  "rows_per_sec": round(rows / elapsed), "detect_seconds": round(t2 - t1, 3),
                  "batch_size": args.batch},
-        "quality": {"stats": stats, "prb_scales": scales, "findings": findings},
+        "quality": {"stats": stats, "prb_scales": scales, "findings": findings,
+                    "cell_profiles": quality_cells, "multi_kpi": multi_kpi},
+        "impact": impact,
         "config": {k: v for k, v in cfg.items() if not k.startswith("_")},
         "change_request": {"late_files": [os.path.basename(p) for p in late_paths],
                            "overrides": args.set or [],
@@ -296,7 +303,8 @@ def run(args):
     cell_doc = {"handover_ref": HANDOVER_REF, "cells": {
         c: {"vol_mb": [round(x / 1e6, 2) for x in s["vol"]], "rrc": s["rrc"], "avail": s["avail"],
             "prb": [None if x != x else round(x * scales[cells[c]["vendor"]]["scale"], 2) for x in s["prb"]],
-            "restarts": s["restarts"]} for c, s in series.items()}}
+            "drops": s.get("drops", []), "attempts": s.get("attempts", []),
+            "restarts": s["restarts"], "quality": quality_by_cell.get(c)} for c, s in series.items()}}
     with open(os.path.join(out_dir, "cell_series.json"), "w") as f:
         json.dump(cell_doc, f, separators=(",", ":"))
     return doc

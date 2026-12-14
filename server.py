@@ -19,6 +19,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 from pipeline.detect import HANDOVER_REF  # noqa: E402
 from pipeline.handover import handover_markdown  # noqa: E402
+from pipeline import replay as pipeline_replay  # noqa: E402
 from pipeline import run as pipeline_run  # noqa: E402
 
 OUT = os.path.join(ROOT, "out")
@@ -119,8 +120,34 @@ def api_get(d, series, p, q=None):
             inc = [i for i in inc if i["site_id"] == q["site"][0]]
         if "night" in q:
             inc = [i for i in inc if i.get("night") == q["night"][0]]
+        if "severity" in q:
+            inc = [i for i in inc if i.get("severity") == q["severity"][0]]
         return 200, {"count": len(inc), "incidents": inc, "blips": d["blips"],
                      "nights": d["summary"].get("nights"), "last_night": d["summary"].get("last_night")}
+    if p.startswith("/api/incidents/") and p.endswith("/evidence"):
+        parts = p.split("/")
+        iid = parts[3] if len(parts) == 5 else ""
+        inc = next((i for i in d["incidents"] if i["id"] == iid), None)
+        if inc is None:
+            return 404, {"error": f"unknown incident {iid}"}
+        return 200, {
+            "incident_id": inc["id"],
+            "site_id": inc["site_id"],
+            "severity": inc.get("severity"),
+            "priority_score": inc.get("priority_score"),
+            "fingerprint": inc.get("fingerprint"),
+            "severity_components": inc.get("severity_components"),
+            "planned": inc["planned"],
+            "ticket": inc["ticket"],
+            "start_utc": inc["start_utc"],
+            "end_utc": inc["end_utc"],
+            "duration_min": inc["duration_min"],
+            "affected_cells": inc["cells"],
+            "runs": inc["runs"],
+            "evidence_pack": inc.get("evidence_pack"),
+        }
+    if p == "/api/impact/summary":
+        return 200, d.get("impact", {})
     if p == "/api/maintenance":
         return 200, {"maintenance": d["maintenance"]}
     if p == "/api/sleeping":
@@ -135,6 +162,18 @@ def api_get(d, series, p, q=None):
                      "by_vendor_gb": d["summary"]["traffic_by_vendor_gb"]}
     if p == "/api/quality":
         return 200, d["quality"]
+    if p == "/api/quality/cells":
+        cp = d["quality"].get("cell_profiles", {"weights": {}, "summary": {}, "cells": []})
+        cells_list = cp["cells"]
+        if "flag" in q and q["flag"][0]:
+            want_flag = q["flag"][0]
+            cells_list = [c for c in cells_list if want_flag in c.get("flags", [])]
+        if "limit" in q:
+            try:
+                cells_list = cells_list[:max(1, int(q["limit"][0]))]
+            except ValueError:
+                pass
+        return 200, {"weights": cp["weights"], "summary": cp["summary"], "count": len(cells_list), "cells": cells_list}
     if p == "/api/cells":
         return 200, {"cells": d["cells"]}
     if p.startswith("/api/cell/"):
@@ -184,6 +223,11 @@ class Handler(BaseHTTPRequestHandler):
             if State.error:
                 return self.send_json({"status": "error", "error": State.error}, 500)
             return self.send_json({"status": "ok", "perf": State.doc["perf"], "answers": State.doc["answers"]})
+        if u.path == "/api/replay":
+            q = parse_qs(u.query)
+            workers = max(1, min(4, int(q.get("workers", ["2"])[0])))
+            report = pipeline_replay.run_replay_suite(workers=workers)
+            return self.send_json(report, 200 if report["all_passed"] else 500)
         self.send_json({"error": "not found"}, 404)
 
     def do_GET(self):

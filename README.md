@@ -10,7 +10,7 @@ What broke last night · how much traffic the network carried · which cells loo
 [![Live console](https://img.shields.io/badge/live%20console-night--shift--handover.vercel.app-000?logo=vercel)](https://night-shift-handover.vercel.app)
 ![Python](https://img.shields.io/badge/python-3.9%2B%20·%20stdlib%20only-3776ab?logo=python&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-2ea44f)
-![Tests](https://img.shields.io/badge/tests-9%20passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-14%20passing-2ea44f)
 ![handover_ref](https://img.shields.io/badge/handover__ref-NOC--8239-9887ef)
 
 [Answers](#-answers) · [Run it](#-run-it) · [Console](#-the-console) · [Pipeline](#-the-pipeline) · [Rules](#-the-rules-as-implemented) · [Sleeping cells](#-sleeping-cells) · [Dictionary error](#-what-the-dictionary-gets-wrong) · [Change request](#-change-request) · [Rows/s](#-rows-per-second) · [What I cut](#-what-i-cut)
@@ -81,7 +81,8 @@ Then open **http://localhost:8000**. The second command is the change request (A
 | `python3 -m pipeline.run --workers 4 --change-request` | the change request: `kpi_late.csv` as a correction feed + 3 down intervals → `out/change/` (A6/A7) |
 | `python3 -m pipeline.run --late FILE --set KEY=VALUE` | the same pieces by hand: any late file, any `config.json` override |
 | `python3 -m pipeline.run --workers 4 --rate 20000` | replay the file as a live feed at 20k rows/s; follow it on `GET /api/progress` |
-| `python3 -m unittest -v` | one test per rule (R1–R7) plus worker-count invariance |
+| `python3 -m unittest -v` | rules R1–R7, worker invariance, trust profiles, evidence packs &amp; replay suite |
+| `python3 -m pipeline.replay` | synthetic fault-injection verification (6 scenarios, reconciliation error &amp; F1) |
 | `python3 tools/bench.py --workers 1 4 --runs 5` | rows/s with 1 and 4 workers |
 | `pip install pandas && python3 tools/verify_pandas.py [--change-request]` | independent recomputation of A1–A4 (or A6/A7) |
 | `node tools/check_browser_engine.js [--change-request]` | checks that the in-browser engine matches the Python output exactly |
@@ -110,11 +111,11 @@ One page in plain HTML, CSS and JS. No build step, no framework, no login.
 
 - **Answers A1–A7.** A6/A7 sit in their own row with a *What changed* list: each incident added or removed and why. **Original rules ⇄ After change request** at the top switches every panel between the two Python runs.
 - **A1–A5** come with context. During a live run they are marked *provisional*. After a run with changed rules, each tile shows its **difference from the reference**. **Copy answers** puts them on the clipboard for the submission form.
-- **What broke.** Last night vs the night before (click a card to filter), then the incident table: unplanned / planned / all filter, free-text search (`/`), IST ⇄ UTC, duration, cells down, and estimated GB not carried. Click a row to see the incident **cell by cell as 5-minute squares** with the maintenance window drawn in, which is the brief's picture 2. Single-interval blips and maintenance outcomes are listed separately.
+- **What broke.** Last night vs the night before (click a card to filter), then the incident table: unplanned / planned / all filter, priority (`P1`–`P4`) filter, deterministic fingerprint (`whole_site_outage`, `late_revealed_outage`, etc.), handover triage (`New` / `Ack` / `Ticketed`), free-text search (`/`), IST ⇄ UTC, duration, cells down, and estimated GB not carried. Click a row to see the incident **cell by cell as 5-minute squares** with the maintenance window drawn in, plus its **Evidence Pack & Severity Breakdown** (downloadable as JSON). Single-interval blips and maintenance outcomes are listed separately.
 - **Network map.** Every cell × every 5-minute interval, grouped by cluster, coloured up / partial / missing / decommissioned / blip / unplanned / planned / sleeping, with approved windows as dashed boxes. Hover for detail; click to open. Below it, a **time scrubber** (▶ play, ← →) shows every site as a 3-cell tile at that moment.
 - **Traffic.** Network and per-vendor GB, hourly or per 5 min, with incident starts marked. **PRB by vendor** has a toggle that shows CHARLIE *as reported*, so the dictionary error is visible.
-- **Sleeping-cell suspects.** One evidence card per cell: silent stretch, users now vs usual, siblings on the same tower, and a "this day vs the other day" chart with the silence shaded.
-- **Data notes.** Every finding below, plus this run's rows/s, duplicates, late rows, restarts and peak memory.
+- **Sleeping-cell suspects.** One evidence card per cell: silent stretch, users &amp; call attempts now vs usual, cell trust score, siblings on the same tower, and a "this day vs the other day" chart with the silence shaded.
+- **Data notes &amp; telemetry trust.** Every finding below, multi-KPI robust MAD screening on call-drop rates, this run's rows/s, duplicates, late rows, restarts, peak memory, a filterable **Per-Cell Telemetry Trust Profile** table (0–100 descriptive score), and an interactive **Verify fault-injection replay** button.
 - **Handover note.** Ready-to-paste markdown for the next shift; copy or download it.
 - **⚙ Rules.** Every rule threshold as a form. **Run with these rules** re-streams the feed and shows a **reference vs this run** table of A1–A5. That is how the change request (A6/A7) is answered in the UI.
 - **Light and dark themes.** The page follows your OS setting on first visit; ☀/☾ in the header (or `l`) switches, and the choice is remembered. The map, charts and status colours are re-read from the theme, so both modes are drawn for their own background, not inverted.
@@ -132,17 +133,21 @@ Every JSON document includes **`"handover_ref": "NOC-8239"`**.
 |---|---|
 | `/api/summary` | window, answers, summary, perf, config |
 | `/api/answers` | A1–A7 (A6/A7 from the change-request run) |
-| `/api/incidents?planned=false&site=MH3207&night=08-09 Dec` | incidents (+ blips) |
+| `/api/incidents?planned=false&site=MH3207&night=08-09 Dec` | incidents (+ blips), severity, priority score, fingerprint |
+| `/api/incidents/<id>/evidence` | auditable incident evidence pack, baseline shortfall &amp; limitations |
+| `/api/impact/summary` | estimated traffic shortfall proxy (outages + sleeping) &amp; priority mix |
 | `/api/maintenance` | windows and what happened in them |
 | `/api/sleeping` | suspects with evidence, near misses, method parameters |
 | `/api/timeline` | status matrix for the map |
 | `/api/traffic` | GB and PRB per interval per vendor |
-| `/api/quality` | dictionary and data findings, counters |
-| `/api/cells`, `/api/cell/<cell_id>` | cell metadata; one cell's full 48 h series |
+| `/api/quality` | dictionary and data findings, counters, multi-KPI MAD screening |
+| `/api/quality/cells?flag=low_coverage&limit=30` | per-cell 0–100 telemetry trust profiles &amp; component penalties |
+| `/api/cells`, `/api/cell/<cell_id>` | cell metadata; one cell's full 48 h series + trust profile |
 | `/api/handover` | handover note (markdown) |
 | `/api/progress`, `/api/health`, `/api/results` | run progress, liveness, everything |
 | `/api/change/...` | every endpoint above for the run after the change request, e.g. `/api/change/incidents` |
 | **POST** `/api/rerun?workers=4` | re-run both pipelines with the current `config.json` |
+| **POST** `/api/replay?workers=2` | run the 6-scenario synthetic fault-injection verification suite |
 
 ---
 
@@ -347,13 +352,16 @@ Scaling is sub-linear. With 4 workers on 4 CPUs, the single reader (reading line
 ```
 pipeline/run.py          reader, routing, watermark, output (CLI)
 pipeline/worker.py       per-site worker: R1–R5, R7 sums, compact timelines
-pipeline/detect.py       incidents (R5/R6), sleeping cells, PRB scaling, status matrix
+pipeline/detect.py       incidents (R5/R6), severity, evidence packs, sleeping cells, impact
+pipeline/quality.py      per-cell telemetry trust profiles & multi-KPI MAD screening
+pipeline/replay.py       controlled synthetic fault-injection verification suite
 pipeline/handover.py     markdown handover note
 pipeline/common.py       config, reference data, time helpers
 server.py                JSON API + console + bundled data (stdlib http.server)
 console/                 index.html, app.js, style.css
 console/engine/          core.js (rules engine), worker.js (Web Worker), runner.js (live feed)
 tests/test_rules.py      one test per rule + worker-count invariance
+tests/test_usp_features.py  trust profiles, evidence packs, MAD screening, replay & API contract
 tools/verify_pandas.py   independent recomputation of A1–A4
 tools/check_browser_engine.js  browser engine vs Python, field by field
 tools/bench.py           rows/s with 1/2/4 workers
