@@ -52,7 +52,7 @@ const S = {
   tz: 'ist', incFilter: 'unplanned', sevFilter: 'any', incSearch: '', night: 'any', trustFilter: 'flagged',
   onlyProblems: true, iv: 0, playing: null, res: 12, rawPrb: false, selInc: null,
   run: null, running: false, upload: {}, rules: {}, change: null, view: 'base', apiPrefix: '/api', rulesLate: false, seenInc: new Set(), seenSleep: new Set(), freshInc: new Set(), tilesKey: '', sleepKey: '',
-  triage: {}, agentHistory: [],
+  triage: {}, agentHistory: [], agentOnline: false,
 };
 try { S.triage = JSON.parse(localStorage.getItem('ns-triage') || '{}') || {}; } catch { S.triage = {}; }
 const triageKey = (i) => i.site_id + ':' + i.start_iv;
@@ -356,7 +356,7 @@ function renderIncidents() {
     if (nxt === 'new') delete S.triage[k]; else S.triage[k] = { status: nxt, note: triageNote(k), updated_by: 'operator' };
     try { localStorage.setItem('ns-triage', JSON.stringify(S.triage)); } catch {}
     renderIncidents();
-    if (!S.staticDeploy && S.engine === 'server') {
+    if (backendAgentReady()) {
       api('/api/triage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: k, status: nxt, note: triageNote(k) }) }).catch(() => {});
     }
   }));
@@ -913,22 +913,31 @@ function closePanel(id) {
 }
 
 /* ---------- Groq NOC AI Agent & Shift Automations ---------- */
+function backendAgentReady() {
+  return S.mode === 'results' && (S.agentOnline || (!S.staticDeploy && S.engine === 'server'));
+}
 async function refreshCopilotStatus() {
   const b = $('#copilotBadge');
-  if (S.staticDeploy || S.engine === 'browser') {
+  if (S.mode !== 'results') {
     b.textContent = 'local grounded fallback';
     $$('#agentAutomations button').forEach((bt) => (bt.disabled = true));
     return;
   }
-  $$('#agentAutomations button').forEach((bt) => (bt.disabled = false));
   try {
     const [st, au] = await Promise.all([api('/api/copilot/status'), api('/api/agent/automations').catch(() => ({}))]);
+    if (!st || typeof st.configured !== 'boolean') throw new Error('Agent API unavailable');
+    S.agentOnline = true;
+    $$('#agentAutomations button').forEach((bt) => (bt.disabled = false));
     b.textContent = st.configured ? `Groq Agent · ${st.model}` : 'deterministic agent';
     if (au.recent_runs && au.recent_runs.length) {
       const r = au.recent_runs[0];
       $('#autoStatus').textContent = `last run: ${r.playbook_name} (${r.mode})`;
     }
-  } catch { b.textContent = 'deterministic agent'; }
+  } catch {
+    S.agentOnline = false;
+    b.textContent = S.staticDeploy || S.engine === 'browser' ? 'local grounded fallback' : 'deterministic agent';
+    $$('#agentAutomations button').forEach((bt) => (bt.disabled = Boolean(S.staticDeploy || S.engine === 'browser')));
+  }
 }
 function formatCopilotText(txt) {
   return esc(txt)
@@ -1027,7 +1036,7 @@ function startBrowserSpeechFallback() {
 async function toggleVoiceRecording() {
   const btn = $('#voiceBtn'), lbl = $('#voiceLabel');
   if (S.voiceRec && S.voiceRec.state === 'recording') { S.voiceRec.stop(); return; }
-  if (S.staticDeploy || S.engine === 'browser' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+  if (!backendAgentReady() || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
     return startBrowserSpeechFallback();
   }
   try {
@@ -1063,7 +1072,7 @@ async function askCopilot(question) {
   btn.disabled = true; btn.textContent = 'Running…';
   let res;
   try {
-    if (S.staticDeploy || S.engine === 'browser') res = localCopilotAnswer(q);
+    if (!backendAgentReady()) res = localCopilotAnswer(q);
     else {
       res = await api('/api/agent/run', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1073,13 +1082,18 @@ async function askCopilot(question) {
       if ((res.executed_actions || []).some((a) => a.tool === 'triage_incident')) await syncTriageFromServer();
     }
   } catch (err) {
-    res = { mode: 'error', answer: `Agent error: ${err.message}`, citations: [], abstained: false, confidence: 'low', steps: [], executed_actions: [], limitations: [] };
+    if (S.staticDeploy) {
+      res = localCopilotAnswer(q);
+      res.limitations = (res.limitations || []).concat([`Serverless agent fallback (${err.message})`]);
+    } else {
+      res = { mode: 'error', answer: `Agent error: ${err.message}`, citations: [], abstained: false, confidence: 'low', steps: [], executed_actions: [], limitations: [] };
+    }
   }
   btn.disabled = false; btn.textContent = 'Ask Agent';
   renderAgentTurn(q, res);
 }
 async function runAgentAutomation(playbookId, label) {
-  if (S.staticDeploy || S.engine === 'browser') return;
+  if (!backendAgentReady()) return;
   const btns = $$('#agentAutomations button');
   btns.forEach((b) => (b.disabled = true));
   $('#autoStatus').textContent = `running ${label}…`;

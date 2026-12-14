@@ -4,7 +4,13 @@
   "installCommand": "echo 'no dependencies'",
   "buildCommand": "python3 tools/export_static.py --workers 4",
   "outputDirectory": "public",
+  "functions": {
+    "api/**/*.js": {
+      "includeFiles": "public/api/{results.json,change/results.json,report.pdf,change/report.pdf}"
+    }
+  },
   "rewrites": [
+    { "source": "/api/copilot/ask", "destination": "/api/agent/run" },
     { "source": "/api/change/report/pdf", "destination": "/api/change/report.pdf" },
     { "source": "/api/change/incidents/:id/evidence", "destination": "/api/change/incidents/:id/evidence.json" },
     { "source": "/api/change/topology/:site", "destination": "/api/change/topology/:site.json" },
@@ -18,9 +24,10 @@
     { "source": "/api/quality/cells", "destination": "/api/quality/cells.json" },
     { "source": "/api/impact/summary", "destination": "/api/impact/summary.json" },
     { "source": "/api/cell/:id", "destination": "/api/cell/:id.json" },
-    { "source": "/api/:name", "destination": "/api/:name.json" }
+    { "source": "/api/:name(results|summary|answers|incidents|maintenance|sleeping|timeline|traffic|quality|patterns|cells|handover|progress|health|change)", "destination": "/api/:name.json" }
   ],
   "headers": [
-    { "source": "/api/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60" }] }
+    { "source": "/api/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60" }] },
+    { "source": "/api/(agent|copilot|triage)(.*)", "headers": [{ "key": "Cache-Control", "value": "no-store" }] }
   ]
 }
