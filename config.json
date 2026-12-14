@@ -1,0 +1,25 @@
+{
+  "_comment": "Every rule the pipeline applies lives here so a change request is a config edit, not a code edit. See README > Configuration.",
+  "start_utc": "2026-12-07T00:00:00Z",
+  "interval_min": 5,
+  "num_intervals": 576,
+  "late_tolerance_min": 120,
+  "bytes_per_gb": 1000000000,
+  "down_when_avail_sec_at_most": 0,
+  "min_down_intervals": 2,
+  "missing_row_breaks_run": true,
+  "merge_overlapping_on_site": true,
+  "maintenance_tz_offset_min": 330,
+  "maintenance_pad_before_min": 0,
+  "maintenance_pad_after_min": 0,
+  "prb_fraction_vendors": ["CHARLIE"],
+  "prb_auto_detect_fraction": true,
+  "sleeping": {
+    "min_run_intervals": 6,
+    "baseline_min_volume_bytes": 50000000,
+    "baseline_min_rrc": 5,
+    "today_max_volume_bytes": 0,
+    "today_max_rrc": 0,
+    "smooth_slots": 1
+  }
+}
