@@ -422,7 +422,9 @@
 
           // 4. Pulsing RF beacon on P1 / sleeping / active fault
           if (hasI || hasS || s.maxSev === 'P1' || s.sleepingCells.length || hovered) {
-            const wave = ((st.t * 1.4 + s.x * 0.03) % 1);
+            // JS % keeps the sign: towers left of centre (s.x < 0) would get a negative
+            // wave and a negative arc radius (IndexSizeError). Wrap into [0, 1).
+            const wave = (((st.t * 1.4 + s.x * 0.03) % 1) + 1) % 1;
             const rPulse = (4 + wave * 12) * topP.scale;
             ctx.strokeStyle = hexToRgba(col, (1 - wave) * 0.9);
             ctx.lineWidth = 1.4;
