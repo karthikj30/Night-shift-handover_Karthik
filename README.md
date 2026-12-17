@@ -21,6 +21,64 @@ What broke last night · how much traffic the network carried · which cells loo
 
 ---
 
+<!-- ARCH-OVERVIEW:START -->
+## 🏗️ Architecture at a Glance
+
+**Live console:** [night-shift-handover.vercel.app](https://night-shift-handover.vercel.app)
+
+### Architecture diagram
+
+```mermaid
+flowchart LR
+    CSV["kpi_5min.csv<br/>48 h · 480 cells"] --> RD["Reader<br/>crc32(site) % N routing<br/>+ 2 h watermark"]
+    LATE["kpi_late.csv<br/>correction feed"] --> RD
+    RD --> W1["Worker 1"] & W2["Worker 2"] & WN["Worker N"]
+    W1 & W2 & WN --> MG["Merge + detect<br/>rules R1–R7 · incidents · sleeping cells"]
+    MG --> Q["Telemetry trust<br/>MAD screening"]
+    MG --> OUT[("out/results.json")]
+    Q --> OUT
+    OUT --> API["server.py / Vercel API"]
+    API --> UI["NOC console<br/>HTML · CSS · JS · Three.js RAN twin"]
+    API --> AG["Groq NOC copilot<br/>gpt-oss-120b + Whisper v3 turbo"]
+    API --> PDF["Vector PDF handover report"]
+    AG --> UI
+```
+
+### Basic workflow
+
+1. The **reader** streams the 5-minute counter file one line at a time, routes each site to a worker by `crc32(site) % N`, and attaches a watermark (newest interval − 2 h) to every batch.
+2. **Workers** (separate processes) de-duplicate rows, compute counter deltas, handle resets and gaps, and finalise each interval once the watermark passes it.
+3. The **merge** step joins worker timelines, applies rules R1–R7, groups faults into incidents (P1–P4) and flags *sleeping cells* (healthy-looking cells that carry no traffic).
+4. A **quality** pass gives every cell a telemetry-trust score (0–100) using coverage, duplicate conflicts, restarts and MAD outlier screening.
+5. `server.py` (or the Vercel functions) serves the results to the **console**: answers, incident list, traffic charts and a 3D RAN digital twin.
+6. Operators can ask the **Groq copilot** by text or voice (Whisper), run one-click shift automations, replay 6 fault-injection scenarios, and export a vector PDF handover.
+
+### Tech stack
+
+| Layer | Technologies |
+|---|---|
+| Pipeline | Python 3.9+ standard library only (`multiprocessing`, `csv`, `json`), no third-party packages |
+| API | `http.server` (local), Vercel serverless functions (Node.js) |
+| Frontend | Plain HTML, CSS, JavaScript, Three.js (3D RAN twin) |
+| AI | Groq API: `openai/gpt-oss-120b` (copilot), `whisper-large-v3-turbo` (speech-to-text), Web Speech API (text-to-speech) |
+| Reports | Pure-Python multi-page vector PDF writer |
+| Testing | `unittest` (rules, worker invariance, replay) |
+| Hosting | Vercel |
+
+### Algorithms
+
+| Algorithm | Purpose |
+|---|---|
+| **Hash partitioning** (`crc32 % N`) | Keeps each site on one worker so results do not depend on worker count |
+| **Watermark-based stream finalisation** | Finalises an interval only when no late row can still arrive (bounded lateness of 2 h) |
+| **Counter-delta with reset/gap handling** | Turns cumulative counters into per-interval traffic |
+| **Median Absolute Deviation (MAD)** | Robust outlier screening on call-drop and other KPIs |
+| **Deterministic signature grouping** | Clusters faults into incidents with fingerprints (a DBSCAN-style ML clustering is noted as future work once multi-week history exists) |
+| **Fault-injection replay** | 6 synthetic scenarios that verify 0.0000 GB traffic-reconciliation error |
+
+No trained ML model is used; the copilot calls a hosted LLM.
+<!-- ARCH-OVERVIEW:END -->
+
 ## 📋 Answers
 
 From this dataset, produced by `python3 -m pipeline.run`:
